@@ -36,6 +36,10 @@ LOG_MODULE_REGISTER(spi_eeprom, CONFIG_TT_APP_LOG_LEVEL);
 
 /* Temporary buffer to hold SPI page */
 static uint8_t spi_page_buf[SPI_BUFFER_SIZE];
+/* Read-back buffer, kept apart from spi_page_buf so that verifying a write
+ * does not overwrite the data being verified.
+ */
+static uint8_t spi_verify_buf[SPI_PAGE_SIZE];
 /* Global buffer for SPI programming */
 static uint8_t spi_global_buffer[SPI_BUFFER_SIZE];
 static struct flash_pages_info page_info;
@@ -69,6 +73,39 @@ static int SpiBlockRead(uint32_t spi_address, uint32_t num_bytes, uint8_t *dest)
 	return rc;
 }
 
+/* Read back what was just written and compare it.
+ *
+ * A block whose hardware protection covers it accepts a program or an erase
+ * and silently discards it. Measured on MT25Q, GD25 and W25Q parts, the write
+ * in progress bit is never seen busy afterwards and the driver's own polling
+ * therefore reports success, and W25Q raises no error flag at all. Reading the
+ * data back is the only way to learn that a write did not happen.
+ */
+static int SpiVerifyWrite(uint32_t address, const uint8_t *expected, uint32_t num_bytes)
+{
+	while (num_bytes > 0) {
+		uint32_t chunk = MIN(num_bytes, sizeof(spi_verify_buf));
+		int rc = flash_read(flash, address, spi_verify_buf, chunk);
+
+		if (rc < 0) {
+			LOG_ERR("%s failed %sat 0x%08x: %d", "Flash read", "[verify] ", address,
+				rc);
+			return rc;
+		}
+
+		if (memcmp(spi_verify_buf, expected, chunk) != 0) {
+			LOG_ERR("Flash write did not take effect at 0x%08x", address);
+			return -EIO;
+		}
+
+		address += chunk;
+		expected += chunk;
+		num_bytes -= chunk;
+	}
+
+	return 0;
+}
+
 /* automatically erases sectors and merges incoming data with existing data as needed */
 static int SpiSmartWrite(uint32_t address, const uint8_t *data, uint32_t num_bytes)
 {
@@ -100,6 +137,10 @@ static int SpiSmartWrite(uint32_t address, const uint8_t *data, uint32_t num_byt
 			LOG_ERR("%s failed %sat 0x%08x: %d", "Flash write", "[phase 1] ", addr, rc);
 			return rc;
 		}
+		rc = SpiVerifyWrite(addr, spi_page_buf, sector_size);
+		if (rc < 0) {
+			return rc;
+		}
 	}
 	addr += sector_size;
 	data += chunk_size;
@@ -125,6 +166,10 @@ static int SpiSmartWrite(uint32_t address, const uint8_t *data, uint32_t num_byt
 			if (rc < 0) {
 				LOG_ERR("%s failed %sat 0x%08x: %d", "Flash write", "[phase 2] ",
 					addr, rc);
+				return rc;
+			}
+			rc = SpiVerifyWrite(addr, data, sector_size);
+			if (rc < 0) {
 				return rc;
 			}
 		}
@@ -156,6 +201,10 @@ static int SpiSmartWrite(uint32_t address, const uint8_t *data, uint32_t num_byt
 		rc = flash_write(flash, addr, spi_page_buf, sector_size);
 		if (rc < 0) {
 			LOG_ERR("%s failed %sat 0x%08x: %d", "Flash write", "[phase 3] ", addr, rc);
+			return rc;
+		}
+		rc = SpiVerifyWrite(addr, spi_page_buf, sector_size);
+		if (rc < 0) {
 			return rc;
 		}
 	}
