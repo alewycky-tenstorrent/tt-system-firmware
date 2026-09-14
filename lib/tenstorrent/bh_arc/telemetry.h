@@ -505,12 +505,36 @@ typedef union {
  */
 #define TAG_FLASH_SECURITY 81
 
+/** @brief Whether the firmware region of the SPI flash can be written: 1 no,
+ * 0 yes.
+ *
+ * The one fact out of @ref TAG_FLASH_SECURITY that a reader usually wants,
+ * on its own and needing no decoding. 0 whenever the firmware cannot tell.
+ */
+#define TAG_FLASH_SECURE 82
+
+/** @brief Whether this chip may be handed to an untrusted tenant: 1 yes, 0 no.
+ *
+ * For a host about to start a client on this machine: one value, two states,
+ * no decoding. 1 only when the firmware can assert that nothing this tenant
+ * does will reach the next one, and that the chip came up correctly. See
+ * cloud_ready.c for what that means today.
+ *
+ * **0 is always the safe reading.** A firmware that cannot tell reports 0, and
+ * a firmware too old to have this tag reports nothing, which a reader must
+ * also treat as 0.
+ *
+ * What it asserts can only grow, so a later firmware may refuse a machine this
+ * one accepted, never the other way round.
+ */
+#define TAG_CLOUD_READY 83
+
 /** @} */ /* end of telemetry_tag group */
 
 /* Not a real tag, signifies the last tag in the list.
  * MUST be incremented if new tags are defined.
  */
-#define TAG_COUNT 82
+#define TAG_COUNT 84
 
 /* Telemetry tags are at offset `tag` in the telemetry buffer */
 #define TELEM_OFFSET(tag) (tag)
@@ -552,6 +576,14 @@ void UpdateTelemetryFlashJedecId(uint32_t jedec_id);
 uint32_t GetTelemetryFlashJedecId(void);
 /** @brief Record the flash protection state in @ref TAG_FLASH_SECURITY. */
 void UpdateTelemetryFlashSecurity(uint32_t packed);
+/** @brief Record in @ref TAG_FLASH_SECURE whether the firmware region is
+ * protected.
+ */
+void UpdateTelemetryFlashSecure(bool secure);
+/** @brief Record in @ref TAG_CLOUD_READY whether this chip may be handed to an
+ * untrusted tenant.
+ */
+void UpdateTelemetryCloudReady(bool ready);
 /** @brief Update the GDDR thermal-trip active-config bit in @ref TAG_FW_ACTIVE_CONFIG_0. */
 void UpdateTelemetryGddrThermTrip(bool enabled);
 /** @brief Get the current active firmware feature bits from @ref TAG_FW_ACTIVE_CONFIG_0.

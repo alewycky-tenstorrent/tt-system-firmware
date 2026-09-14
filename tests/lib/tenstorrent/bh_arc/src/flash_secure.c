@@ -20,8 +20,11 @@
 #include <tenstorrent/msgqueue.h>
 #include <tenstorrent/smc_msg.h>
 
+#include "cloud_ready.h"
 #include "flash_secure.h"
 #include "flash_secure_xfer.h"
+#include "init.h"
+#include "telemetry.h"
 
 /* Enough blocks to cover the boundary and the sampled region above it. */
 #define MODEL_BLOCKS (FLASH_LOCK_BLOCKS_BELOW + 8)
@@ -830,6 +833,119 @@ ZTEST(flash_secure, test_unknown_part_is_not_touched)
 		      SECURE_ERR_UNSUPPORTED);
 	zassert_equal(model.lock_set_count, 0);
 	zassert_false(model.mode_enabled);
+}
+
+/* The one bit a cloud host reads before starting a client on this chip. */
+static bool reported_cloud_ready(void)
+{
+	return GetTelemetryTag(TAG_CLOUD_READY) != 0;
+}
+
+static bool reported_flash_secure(void)
+{
+	return GetTelemetryTag(TAG_FLASH_SECURE) != 0;
+}
+
+ZTEST(flash_secure, test_the_ready_bit_needs_the_flash_protected)
+{
+	flash_secure_set_xfer_hook(model_xfer);
+
+	model_reset(MT25Q_JEDEC_ID);
+	zassert_equal(flash_secure_refresh(), 0);
+	zassert_false(reported_flash_secure(), "An unprovisioned part is not protected");
+	zassert_false(reported_cloud_ready(),
+		      "And a chip whose firmware anyone can rewrite is not ready");
+
+	model_provisioned(MT25Q_JEDEC_ID);
+	zassert_equal(flash_secure_refresh(), 0);
+	zassert_true(reported_flash_secure(), "A closed array is protected");
+	zassert_true(reported_cloud_ready(), "And that chip is ready");
+}
+
+ZTEST(flash_secure, test_the_ready_bit_follows_the_array)
+{
+	flash_secure_set_xfer_hook(model_xfer);
+	model_provisioned(MT25Q_JEDEC_ID);
+
+	zassert_equal(send_secure(TT_SMC_MSG_FLASH_SECURE_STATUS, NULL, 0), SECURE_OK);
+	zassert_equal(rsp.data[4], 1, "The status reply carries the same bit");
+	zassert_true(reported_cloud_ready());
+
+	/* Opening the array to update the firmware makes the chip unfit to
+	 * hand to anyone until it is closed again.
+	 */
+	zassert_equal(send_secure(TT_SMC_MSG_FLASH_SECURE_OPEN, good_pw, 0), SECURE_OK);
+	zassert_false(reported_cloud_ready(), "An open array is not ready");
+	zassert_false(reported_flash_secure());
+
+	zassert_equal(send_secure(TT_SMC_MSG_FLASH_SECURE_STATUS, NULL, 0), SECURE_OK);
+	zassert_equal(rsp.data[4], 0, "And the status reply says so too");
+
+	zassert_equal(send_secure(TT_SMC_MSG_FLASH_SECURE_CLOSE, good_pw, 0), SECURE_OK);
+	zassert_true(reported_cloud_ready(), "Closing it again makes it ready");
+}
+
+ZTEST(flash_secure, test_the_ready_bit_is_zero_when_the_chip_is_silent)
+{
+	/* Nothing to read means nothing to assert, and the safe reading of
+	 * "I cannot tell" is not ready.
+	 */
+	flash_secure_set_xfer_hook(no_flash);
+
+	zassert_not_equal(flash_secure_refresh(), 0);
+	zassert_false(reported_flash_secure());
+	zassert_false(reported_cloud_ready());
+}
+
+ZTEST(flash_secure, test_a_hole_in_the_protection_is_not_ready)
+{
+	flash_secure_set_xfer_hook(model_xfer);
+	model_provisioned(MT25Q_JEDEC_ID);
+	model.locked[FLASH_LOCK_BLOCKS_BELOW / 2] = false;
+
+	zassert_equal(flash_secure_refresh(), 0);
+	zassert_false(reported_flash_secure(), "Protection with a gap is not protection");
+	zassert_false(reported_cloud_ready());
+}
+
+ZTEST(flash_secure, test_a_locked_writable_region_is_not_ready)
+{
+	/* The firmware has to keep writing above the boundary while the chip
+	 * is rented. A block protected up there is a chip that will stop
+	 * being able to do its job, so it is not one to hand over.
+	 */
+	flash_secure_set_xfer_hook(model_xfer);
+	model_provisioned(MT25Q_JEDEC_ID);
+	model.locked[FLASH_LOCK_BLOCKS_BELOW] = true;
+
+	zassert_equal(flash_secure_refresh(), 0);
+	zassert_true(reported_flash_secure(), "The firmware region is still protected");
+	zassert_false(reported_cloud_ready(), "But the chip is not ready");
+}
+
+ZTEST(flash_secure, test_a_failed_init_stage_is_not_ready)
+{
+	/* Readiness is more than the flash. A chip that did not come up
+	 * correctly is not one to hand to a paying client either, and the
+	 * firmware already calls a non-zero error_status0 a failed init.
+	 */
+	uint32_t saved = error_status0;
+
+	flash_secure_set_xfer_hook(model_xfer);
+	model_provisioned(MT25Q_JEDEC_ID);
+	zassert_equal(flash_secure_refresh(), 0);
+	zassert_true(reported_cloud_ready(), "precondition: this chip is ready");
+
+	error_status0 = BIT(INIT_STAGE_GDDR_TRAIN);
+	cloud_ready_update();
+	zassert_false(reported_cloud_ready(), "A chip that failed GDDR training is not ready");
+	zassert_true(reported_flash_secure(),
+		     "But its flash is still protected: the two tags answer "
+		     "different questions");
+
+	error_status0 = saved;
+	cloud_ready_update();
+	zassert_true(reported_cloud_ready(), "And it is ready again once the failure clears");
 }
 
 static void flash_secure_after(void *fixture)

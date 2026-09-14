@@ -14,7 +14,8 @@ no packages outside the standard library.
 All four operations are single ARC messages, so this talks to
 /dev/tenstorrent/N through one ioctl and never touches the NOC.
 
-  status      report what each device says about its flash
+  status      report what each device says about its flash, and whether it
+              is ready to be handed to a tenant
   open        let the firmware region be written again
   close       protect it
   provision   set the password. One-way; read the warnings
@@ -279,6 +280,11 @@ class Status:
         state = response[2]
         counts = response[3]
 
+        # The one bit a cloud host reads before starting a client here, the
+        # same one telemetry tag 83 carries. It is more than the flash: it
+        # also says the chip came up correctly.
+        self.cloud_ready = bool(response[4] & 1)
+
         self.raw_state = state
         self.jedec_id = response[1]
         self.part = state & STATE_PART_MASK
@@ -306,6 +312,7 @@ class Status:
             "device": index,
             "jedec_id": f"0x{self.jedec_id:06x}",
             "part": self.part_name,
+            "cloud_ready": self.cloud_ready,
             "protected": self.secure,
             "state": self.summary,
             "password_set": self.mode_enabled,
@@ -439,6 +446,7 @@ def cmd_status(args: Namespace) -> int:
                 f"Device {row['device']}: {row['part']} ({row['jedec_id']}) "
                 f"{row['state']}"
             )
+            print(f"\tready for a tenant: {'yes' if row['cloud_ready'] else 'NO'}")
             print(
                 f"\tpassword set: {row['password_set']}, "
                 f"array open: {row['array_open']}, "
@@ -586,7 +594,9 @@ class _FakeDevice:
         code = message[0] & 0xFF
 
         if code == MSG_FLASH_SECURE_STATUS:
-            return [0, 0x20BB20, self._state(), self.locked_below, 0, 0, 0, 0]
+            state = self._state()
+            ready = 1 if state & STATE_SECURE else 0
+            return [0, 0x20BB20, state, self.locked_below, ready, 0, 0, 0]
 
         if code in (MSG_FLASH_SECURE_OPEN, MSG_FLASH_SECURE_CLOSE):
             if self._password(message) != self.provisioned_password:
@@ -676,6 +686,7 @@ def cmd_selftest(args: Namespace) -> int:
     try:
         with _muted():
             check(read_status(fake).secure, "the fake starts protected")
+            check(read_status(fake).cloud_ready, "and reports itself ready")
 
             opened = Namespace(
                 devices=[0], password_file=None, trusted_window=True, json=False
@@ -684,6 +695,10 @@ def cmd_selftest(args: Namespace) -> int:
             check(cmd_open(opened) == 0, "open with the right password")
             check(fake.gate_open, "open should open the gate")
             check(not read_status(fake).secure, "an open array is not protected")
+            check(
+                not read_status(fake).cloud_ready,
+                "and a chip with an open array is not ready",
+            )
 
             check(cmd_close(opened) == 0, "close with the right password")
             check(

@@ -21,6 +21,7 @@ zephyr_library_sources(
   asic_state.c
   avs.c
   cat.c
+  cloud_ready.c
   cm2dm_msg.c
   dw_apb_i2c.c
   harvesting.c

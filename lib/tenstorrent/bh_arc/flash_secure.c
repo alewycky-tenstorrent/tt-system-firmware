@@ -30,6 +30,7 @@
 #include <tenstorrent/msgqueue.h>
 #include <tenstorrent/smc_msg.h>
 
+#include "cloud_ready.h"
 #include "flash_secure.h"
 #include "flash_secure_parts.h"
 #include "flash_secure_xfer.h"
@@ -203,7 +204,21 @@ static bool image_is_confirmed(void)
 #endif
 }
 
+static int refresh(void);
+
 int flash_secure_refresh(void)
+{
+	int rc = refresh();
+
+	/* Readiness is mostly about the flash, so recompute it wherever the
+	 * flash state might have moved.
+	 */
+	cloud_ready_update();
+
+	return rc;
+}
+
+static int refresh(void)
 {
 	struct flash_secure_status next = {0};
 	int rc;
@@ -327,6 +342,11 @@ static uint8_t flash_secure_status_handler(const union request *request,
 	response->data[2] = pack_status(&status);
 	response->data[3] = status.locked_below |
 			    ((uint32_t)status.locked_above << 16);
+	/* The same one bit telemetry tag 83 carries, so a caller that reaches
+	 * the chip through messages and one that reads telemetry get the same
+	 * answer to the same question.
+	 */
+	response->data[4] = cloud_ready() ? 1 : 0;
 
 	/* Reporting the state is not the same as being in a good one; the
 	 * state is in the reply.

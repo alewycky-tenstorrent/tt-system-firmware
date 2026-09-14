@@ -184,6 +184,8 @@ static struct telemetry_table telemetry_table = {
 		[74] = {TAG_FW_ACTIVE_CONFIG_0, TELEM_OFFSET(TAG_FW_ACTIVE_CONFIG_0)},
 		[75] = {TAG_FLASH_JEDEC_ID, TELEM_OFFSET(TAG_FLASH_JEDEC_ID)},
 		[76] = {TAG_FLASH_SECURITY, TELEM_OFFSET(TAG_FLASH_SECURITY)},
+		[77] = {TAG_FLASH_SECURE, TELEM_OFFSET(TAG_FLASH_SECURE)},
+		[78] = {TAG_CLOUD_READY, TELEM_OFFSET(TAG_CLOUD_READY)},
 	},
 };
 /* clang-format on */
@@ -288,6 +290,16 @@ void UpdateTelemetryFlashSecurity(uint32_t packed)
 	 * write_static_telemetry must not clear it.
 	 */
 	telemetry[TAG_FLASH_SECURITY] = packed;
+}
+
+void UpdateTelemetryFlashSecure(bool secure)
+{
+	telemetry[TAG_FLASH_SECURE] = secure ? 1 : 0;
+}
+
+void UpdateTelemetryCloudReady(bool ready)
+{
+	telemetry[TAG_CLOUD_READY] = ready ? 1 : 0;
 }
 
 void UpdateTelemetryGddrThermTrip(bool enabled)

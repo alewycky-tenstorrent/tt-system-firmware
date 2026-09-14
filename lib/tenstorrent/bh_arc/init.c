@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "cloud_ready.h"
 #include "init.h"
 #include "reg.h"
 #include "status_reg.h"
@@ -77,6 +78,11 @@ static int bh_arc_init_end(void)
 	boot_status0.f.hw_init_status = (error_status0 != 0) ? kHwInitError : kHwInitDone;
 	WriteReg(STATUS_BOOT_STATUS0_REG_ADDR, boot_status0.val);
 	WriteReg(STATUS_ERROR_STATUS0_REG_ADDR, error_status0);
+
+	/* Every stage has reported by now, so this is the first point at which
+	 * readiness can be decided.
+	 */
+	cloud_ready_update();
 
 	SetPostCode(POST_CODE_SRC_CMFW, POST_CODE_ZEPHYR_INIT_DONE);
 	printk("Tenstorrent Blackhole CMFW %s\n", APP_VERSION_STRING);

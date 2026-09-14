@@ -27,9 +27,11 @@ The SPI flash map now reserves everything below `0xC00000` for the firmware, so 
 
 Writes are also verified by reading them back, so a write that the chip accepts and discards — which is what a hardware-protected block does, with no error flag and without ever reporting itself busy — now fails rather than reporting success.
 
-## Recommended: check the flash protection state
+## Recommended: check telemetry tag 83 before renting a machine out
 
-Telemetry tag 81 and `TT_SMC_MSG_FLASH_SECURE_STATUS` (`0xC8`) report whether the flash is protected. Nothing is protected until an owner provisions a board, so on existing boards this reports "not provisioned".
+Telemetry tag 83 (`TAG_CLOUD_READY`) is 1 when the firmware asserts this chip may be handed to an untrusted tenant, and 0 otherwise. Tag 82 (`TAG_FLASH_SECURE`) is the narrower "the firmware region cannot be written". Tag 81 and `TT_SMC_MSG_FLASH_SECURE_STATUS` (`0xC8`) carry the detail behind both.
+
+Treat a missing tag as 0: firmware older than 19.16.0 does not report these, and it also does not protect anything. Nothing is protected until an owner provisions a board, so on existing boards tag 83 reads 0 and tag 81 reports "not provisioned".
 
 Before provisioning anything, read the [flash write protection documentation](https://github.com/tenstorrent/tt-system-firmware/tree/main/doc/services/flash_security/index.rst). Setting a password is one-way and **there is no recovery from a lost one** — the repair is to replace the flash chip.
 

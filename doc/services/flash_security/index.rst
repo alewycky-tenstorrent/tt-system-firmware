@@ -116,7 +116,9 @@ Message                                       Code   Carries
 ``STATUS`` always succeeds; the state is in the reply. ``data[1]`` is the JEDEC
 ID, ``data[2]`` the packed state described under telemetry tag 81 below, and
 ``data[3]`` the protected block counts, below the boundary in the low half and
-above it in the high half.
+above it in the high half, and ``data[4]`` the same readiness bit telemetry tag
+83 carries, so a caller that reaches the chip through messages and one that
+reads telemetry get the same answer to the same question.
 
 The other three return:
 
@@ -141,6 +143,34 @@ message queue.
 
 Telemetry
 ---------
+Three tags. Two of them are one bit each, for readers that want an answer
+rather than a description.
+
+``TAG_CLOUD_READY`` (83) is **1 when this chip may be handed to an untrusted
+tenant, and 0 otherwise**. It is the one a host checks before starting a
+client. It is 1 only when all of:
+
+* the firmware region of the flash cannot be written,
+* the bootloader has accepted the running image, so the protection survives
+  the next reset without the bootloader needing to write,
+* nothing above the lock boundary is protected, so the firmware can still
+  write the region it has to write while the chip is rented,
+* every init stage completed, which is the same test ``bh_arc_init_end()``
+  uses to decide between ``kHwInitDone`` and ``kHwInitError``.
+
+**0 is always the safe reading.** A firmware that cannot tell reports 0, and a
+firmware too old to have the tag reports nothing at all, which a reader must
+also treat as 0. What the tag asserts can only grow, so a later firmware may
+refuse a machine this one accepted, never the other way round: code that
+trusts the bit gets stricter checks without changing.
+
+When it reads 0, ``TAG_FLASH_SECURITY`` and ``error_status0`` say why.
+
+``TAG_FLASH_SECURE`` (82) is 1 when the firmware region of the flash cannot be
+written, and 0 otherwise. It is the single fact out of the packed word below
+that a reader usually wants, and it is deliberately narrower than readiness: a
+chip can have a perfectly protected flash and still not be fit to rent out.
+
 Tag 81 carries the packed state:
 
 =========  =============================================================
@@ -181,6 +211,7 @@ machine whose flash you are about to protect.
 
    $ ./scripts/flash_secure.py status
    Device 0: Micron MT25Q (0x20bb20) no password has been set on this chip
+           ready for a tenant: NO
            password set: False, array open: False, image confirmed: True
            protected blocks: 0 below the boundary, 0 above it
 

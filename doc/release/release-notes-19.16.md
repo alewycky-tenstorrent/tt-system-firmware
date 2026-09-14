@@ -25,7 +25,15 @@ Four new messages report and change the state:
 | `TT_SMC_MSG_FLASH_SECURE_CLOSE` | `0xCA` |
 | `TT_SMC_MSG_FLASH_SECURE_PROVISION` | `0xCB` |
 
-Telemetry tag 81 carries the same state, so a host can see at a glance whether a board is protected.
+Three telemetry tags report the result. Two of them are a single bit, for readers that want an answer rather than a description:
+
+| Tag | Meaning |
+| --- | ------- |
+| 83 `TAG_CLOUD_READY` | 1 when this chip may be handed to an untrusted tenant, 0 otherwise |
+| 82 `TAG_FLASH_SECURE` | 1 when the firmware region of the flash cannot be written, 0 otherwise |
+| 81 `TAG_FLASH_SECURITY` | the packed detail, for working out why the other two are 0 |
+
+`TAG_CLOUD_READY` is the one a cloud host checks before starting a client. It is more than the flash: it also requires that the bootloader has accepted the running image, that nothing above the lock boundary is protected, and that every init stage completed. **0 is always the safe reading** — a firmware that cannot tell reports 0, and a firmware too old to have the tag reports nothing, which a reader must treat the same way. What the tag asserts can only grow, so a later firmware may refuse a machine this one accepted, never the other way round.
 
 **Nothing is protected until an owner asks for it**, and no part is provisionable in a default build: each of the four fitted flash parts still has an ambiguity in its one-way provisioning path that has not been settled against silicon. A default build reads and reports protection, which is safe on all four. See the [flash write protection documentation](https://github.com/tenstorrent/tt-system-firmware/tree/main/doc/services/flash_security/index.rst).
 

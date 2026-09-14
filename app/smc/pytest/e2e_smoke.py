@@ -163,6 +163,8 @@ TAG_ASIC_ID_LOW = 62
 TAG_HOST_AICLK_LIMIT = 70
 TAG_KERNEL_THROTTLER = 75
 TAG_FLASH_SECURITY = 81
+TAG_FLASH_SECURE = 82
+TAG_CLOUD_READY = 83
 
 NUM_PD = 16
 NUM_VM = 8
@@ -797,6 +799,24 @@ def test_flash_security_status(arc_chip_dut, asic_id):
     assert read_telem(arc_chip, TAG_FLASH_SECURITY) == state, (
         "Telemetry and the message should report the same state"
     )
+
+    # The two one-bit tags are what a cloud host actually reads, so they have
+    # to hold 1 or 0 and nothing else, and agree with the packed word.
+    flash_secure = read_telem(arc_chip, TAG_FLASH_SECURE)
+    cloud_ready = read_telem(arc_chip, TAG_CLOUD_READY)
+
+    assert flash_secure in (0, 1), f"tag 82 should be a bit, got {flash_secure}"
+    assert cloud_ready in (0, 1), f"tag 83 should be a bit, got {cloud_ready}"
+    assert flash_secure == ((state >> 6) & 1), (
+        "tag 82 should match the secure bit of the packed word"
+    )
+    assert cloud_ready == response[4], (
+        "tag 83 and the status reply should report the same readiness"
+    )
+    if cloud_ready:
+        assert flash_secure, "a chip cannot be ready with an unprotected flash"
+
+    logger.info("Flash secure: %d, cloud ready: %d", flash_secure, cloud_ready)
 
 
 def get_int_version_from_file(filename) -> int:
