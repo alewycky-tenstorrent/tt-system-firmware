@@ -3,3 +3,11 @@ tests:
     platform_allow: native_sim
     extra_args: DTC_OVERLAY_FILE=app.overlay
     tags: bh_arc
+  lib.tenstorrent.bh_arc.flash_secure_provision:
+    # The same suite with Micron provisioning turned on, so the one-way
+    # sequence is exercised against the model rather than only refused.
+    platform_allow: native_sim
+    extra_args: DTC_OVERLAY_FILE=app.overlay
+    extra_configs:
+      - CONFIG_TT_BH_ARC_FLASH_SECURE_PROVISION_MT25Q=y
+    tags: bh_arc
