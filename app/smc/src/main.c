@@ -26,9 +26,17 @@ int main(void)
 	if (!boot_is_img_confirmed()) {
 		rc = boot_write_img_confirmed();
 		if (rc < 0) {
-			return rc;
+			/* The image runs from RAM and is already running, so
+			 * a flash that will not take the trailer does not
+			 * stop it. Carry on unconfirmed rather than falling
+			 * out of main() into a watchdog reset loop. The state
+			 * stays visible to the host, which is what decides
+			 * what to do about it.
+			 */
+			LOG_WRN("Could not confirm the firmware update: %d", rc);
+		} else {
+			printk("Firmware update is confirmed.\n");
 		}
-		printk("Firmware update is confirmed.\n");
 	}
 #endif
 
