@@ -110,6 +110,23 @@ static struct response *response_entry(struct message_queue *queue, uint32_t ptr
 	return &queue->response_queue[ptr % MSG_QUEUE_SIZE];
 }
 
+BUILD_ASSERT(sizeof(union request) % sizeof(uint32_t) == 0,
+	     "scrub_request() clears whole words");
+
+/* Overwrite a request that has been taken. The queues live in memory the
+ * host can read, and a request may carry a secret, so nothing is left behind
+ * once its handler has run. Written through a volatile pointer so that the
+ * stores are not dropped as dead.
+ */
+static void scrub_request(union request *request)
+{
+	volatile uint32_t *words = (volatile uint32_t *)request;
+
+	for (size_t i = 0; i < sizeof(*request) / sizeof(*words); i++) {
+		words[i] = 0;
+	}
+}
+
 int msgqueue_request_push(uint32_t msgqueue_id, const union request *request)
 {
 	struct message_queue *queue = &message_queues[msgqueue_id];
@@ -143,6 +160,7 @@ int msgqueue_request_pop(uint32_t msgqueue_id, union request *request)
 	}
 
 	*request = *request_entry(queue, queue->header.request_queue_rptr);
+	scrub_request(request_entry(queue, queue->header.request_queue_rptr));
 	atomic_thread_fence(memory_order_seq_cst);
 	queue->header.request_queue_rptr += 1;
 	queue->header.request_queue_rptr %= MSG_QUEUE_POINTER_WRAP;
@@ -325,6 +343,7 @@ static void process_message_queue(struct message_queue *queue)
 		msgqueue_response_push(queue - message_queues, &response);
 
 		advance_serial(queue, &request);
+		scrub_request(&request);
 	}
 }
 
