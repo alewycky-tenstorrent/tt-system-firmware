@@ -28,9 +28,11 @@ config TT_MSGQUEUE
 
 config TT_MSGQUEUE_NUM_MSG_CODES
 	int "Number of message codes"
-	default 200
+	default 256
 	depends on TT_MSGQUEUE
 	help
 	  Size of the message handler table (message code range).
+	  A message code at or above this is silently dropped when its
+	  handler registers, so this covers the whole 8 bit code space.
 
 endif

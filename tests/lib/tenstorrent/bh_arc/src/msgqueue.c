@@ -835,6 +835,35 @@ ZTEST(msgqueue, test_msg_type_write_eeprom_range)
 		      "A valid span should be passed on to the flash");
 }
 
+/* A handler at the top of the message code range, to show that the handler
+ * table reaches it. Codes the table does not reach are dropped silently by
+ * msgqueue_register_handler().
+ */
+static uint8_t top_code_handler(const union request *request, struct response *response)
+{
+	response->data[1] = 0xC0FFEE;
+	return 0;
+}
+
+ZTEST(msgqueue, test_msg_code_table_covers_a_byte)
+{
+	/* The command code is a byte on the wire, so every value of it has to
+	 * be usable.
+	 */
+	msgqueue_register_handler(UINT8_MAX, top_code_handler);
+
+	memset(&req, 0, sizeof(req));
+	memset(&rsp, 0, sizeof(rsp));
+	req.command_code = UINT8_MAX;
+
+	msgqueue_request_push(0, &req);
+	process_message_queues();
+	msgqueue_response_pop(0, &rsp);
+
+	zassert_equal(rsp.data[0], 0, "A handler at the top code should have run");
+	zassert_equal(rsp.data[1], 0xC0FFEE, "The handler should have written the response");
+}
+
 ZTEST(msgqueue, test_msg_type_flash_lock)
 {
 	UpdateTelemetryFlashJedecId(FLASH_JEDEC_ID_MT25QU512ABB);
