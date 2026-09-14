@@ -12,6 +12,10 @@
 #include <stdbool.h>
 #include <string.h>
 
+#if defined(CONFIG_TT_BH_ARC_FLASH_SECURE)
+#include "flash_secure.h"
+#endif
+
 #include <tenstorrent/board_variables.h>
 #include <tenstorrent/smc_msg.h>
 #include <tenstorrent/msgqueue.h>
@@ -307,6 +311,15 @@ static uint8_t write_eeprom_handler(const union request *request, struct respons
 		return WRITE_EEPROM_ERR_RANGE;
 	}
 
+#if defined(CONFIG_TT_BH_ARC_FLASH_SECURE)
+	if (!flash_secure_write_allowed(spi_address, num_bytes)) {
+		/* The chip would refuse it anyway; say so rather than let the
+		 * write fail its read-back.
+		 */
+		return WRITE_EEPROM_ERR_LOCKED;
+	}
+#endif
+
 	if (buffer_mem_type == 0) {
 		/* Make sure that we are only interacting with our csm scratch buffer */
 		if (check_csm_region((uint32_t)csm_addr, num_bytes)) {
@@ -431,6 +444,13 @@ static int InitSpiFS(void)
 	}
 
 	EepromSetup();
+
+#if defined(CONFIG_TT_BH_ARC_FLASH_SECURE)
+	/* Never fails: a chip whose protection cannot be read is a chip that
+	 * is not protected, which is not a reason to refuse to boot.
+	 */
+	(void)flash_secure_boot_probe();
+#endif
 
 	return 0;
 }
