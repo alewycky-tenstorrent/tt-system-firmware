@@ -971,6 +971,64 @@ struct flash_lock_rqst {
 	uint8_t pad[3];
 };
 
+/** @brief Value a provision request must carry to be acted on
+ *
+ * Setting a password is one-way, so the request says so in as many words.
+ * "PROV" in ASCII.
+ */
+#define FLASH_SECURE_PROVISION_MAGIC 0x50524F56
+
+/** @brief Host request for the state of the SPI flash hardware protection
+ * @details Messages of this type are processed by @ref flash_secure_status_handler.
+ *
+ * This is a command-only request with no additional arguments. The state is
+ * in the reply: data[1] is the JEDEC ID, data[2] the packed state, and
+ * data[3] the protected block counts, below in the low half and above in the
+ * high half.
+ */
+struct flash_secure_status_rqst {
+	/** @brief The command code corresponding to @ref TT_SMC_MSG_FLASH_SECURE_STATUS */
+	uint8_t command_code;
+
+	/** @brief Three bytes of padding */
+	uint8_t pad[3];
+};
+
+/** @brief Host request to open or close the SPI flash array
+ * @details Messages of this type are processed by @ref flash_secure_open_handler
+ *          and @ref flash_secure_close_handler.
+ *
+ * The password crosses the host interface in the clear, so it is only ever
+ * sent while the machine belongs to whoever is sending it.
+ */
+struct flash_secure_password_rqst {
+	/** @brief @ref TT_SMC_MSG_FLASH_SECURE_OPEN or @ref TT_SMC_MSG_FLASH_SECURE_CLOSE */
+	uint8_t command_code;
+
+	/** @brief Three bytes of padding */
+	uint8_t pad[3];
+
+	/** @brief The 64 bit flash password */
+	uint8_t password[8];
+};
+
+/** @brief Host request to set the SPI flash password
+ * @details Messages of this type are processed by @ref flash_secure_provision_handler.
+ */
+struct flash_secure_provision_rqst {
+	/** @brief The command code corresponding to @ref TT_SMC_MSG_FLASH_SECURE_PROVISION */
+	uint8_t command_code;
+
+	/** @brief Three bytes of padding */
+	uint8_t pad[3];
+
+	/** @brief The 64 bit flash password to set */
+	uint8_t password[8];
+
+	/** @brief Must be @ref FLASH_SECURE_PROVISION_MAGIC */
+	uint32_t confirm;
+};
+
 /** @brief Host request to confirm SPI flash operation
  * @details Messages of this type are processed by @ref confirm_flashed_spi_handler.
  *
@@ -1145,6 +1203,15 @@ union request {
 
 	/** @brief A tt_pcie_log setup/release request */
 	struct tt_pcie_log_rqst tt_pcie_log;
+
+	/** @brief A flash protection status request */
+	struct flash_secure_status_rqst flash_secure_status;
+
+	/** @brief A flash array open or close request */
+	struct flash_secure_password_rqst flash_secure_password;
+
+	/** @brief A flash password provisioning request */
+	struct flash_secure_provision_rqst flash_secure_provision;
 };
 
 /** @} */

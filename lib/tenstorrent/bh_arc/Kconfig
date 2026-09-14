@@ -106,6 +106,42 @@ config TT_BH_ARC_DMFW_PING_TIMEOUT
 	  Timeout for DMFW ping in milliseconds. If the DMFW does not respond within this time,
 	  the ping will be considered failed.
 
+config TT_BH_ARC_FLASH_SECURE
+	bool "Hardware write protection for the SPI flash"
+	default y
+	depends on FLASH
+	# The raw command transfer this needs is an extended operation. Both
+	# are selected so that the option is available on a build whose flash
+	# driver does not offer one, where flash_ex_op() simply refuses.
+	select FLASH_HAS_EX_OP
+	select FLASH_EX_OP_ENABLED
+	help
+	  Use the flash chip's own password protection to keep everything
+	  below the lock boundary from being written, so that a tenant with
+	  PCIe or Tensix access cannot rewrite the firmware. Reporting the
+	  state costs one probe at boot; nothing is protected until an owner
+	  asks for it.
+
+config TT_BH_ARC_FLASH_SECURE_PROVISION_MT25Q
+	bool "Let this firmware set a password on Micron MT25Q parts"
+	depends on TT_BH_ARC_FLASH_SECURE
+	help
+	  Setting a password is one-way, and two things the Micron datasheet
+	  leaves ambiguous sit in that path: the byte order of the Sector
+	  Protection Register write, and the polarity of the Global Freeze
+	  Bit. Guessing the byte order wrong writes a zero into a reserved
+	  bit of a one-time register. Until both are confirmed against
+	  silicon, the firmware reads and reports protection on these parts
+	  but will not set it. Turn this on to provision a part you are
+	  willing to lose.
+
+config TT_BH_ARC_FLASH_SECURE_TEST_HOOK
+	bool "Allow tests to stand in for the flash chip"
+	depends on TT_BH_ARC_FLASH_SECURE && ZTEST
+	help
+	  Let a test redirect flash commands to a software model of a part,
+	  so that the protection sequences can be exercised without one.
+
 module = BH_ARC
 module-str = bh_arc
 source "subsys/logging/Kconfig.template.log_config"

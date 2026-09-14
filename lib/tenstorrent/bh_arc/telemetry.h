@@ -494,12 +494,23 @@ typedef union {
  */
 #define TAG_FLASH_JEDEC_ID 80
 
+/** @brief State of the SPI flash hardware write protection.
+ *
+ * Bits 3:0 which part it is, bit 4 a password has been set, bit 5 the
+ * protection can currently be changed, bit 6 the array below the lock
+ * boundary cannot be written, bit 7 the running image has been confirmed to
+ * the bootloader, bits 11:8 why bit 6 is clear, bit 12 this firmware will set
+ * protection on this part rather than only read it. The encodings are
+ * enum flash_secure_part and enum flash_secure_reason.
+ */
+#define TAG_FLASH_SECURITY 81
+
 /** @} */ /* end of telemetry_tag group */
 
 /* Not a real tag, signifies the last tag in the list.
  * MUST be incremented if new tags are defined.
  */
-#define TAG_COUNT 81
+#define TAG_COUNT 82
 
 /* Telemetry tags are at offset `tag` in the telemetry buffer */
 #define TELEM_OFFSET(tag) (tag)
@@ -539,6 +550,8 @@ void UpdateTelemetryKernelThrottler(bool enabled, uint32_t stop_nops_freq);
 void UpdateTelemetryFlashJedecId(uint32_t jedec_id);
 /** @brief Get the flash JEDEC ID from @ref TAG_FLASH_JEDEC_ID, 0 if it was never read. */
 uint32_t GetTelemetryFlashJedecId(void);
+/** @brief Record the flash protection state in @ref TAG_FLASH_SECURITY. */
+void UpdateTelemetryFlashSecurity(uint32_t packed);
 /** @brief Update the GDDR thermal-trip active-config bit in @ref TAG_FW_ACTIVE_CONFIG_0. */
 void UpdateTelemetryGddrThermTrip(bool enabled);
 /** @brief Get the current active firmware feature bits from @ref TAG_FW_ACTIVE_CONFIG_0.

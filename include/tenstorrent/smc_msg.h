@@ -168,6 +168,18 @@ enum tt_smc_msg {
 
 	/** @brief @ref tt_pcie_log_rqst "FW logging setup/release request" */
 	TT_SMC_MSG_TT_PCIE_LOG = 0xC7,
+
+	/** @brief @ref flash_secure_status_rqst "Report SPI flash hardware protection" */
+	TT_SMC_MSG_FLASH_SECURE_STATUS = 0xC8,
+
+	/** @brief @ref flash_secure_password_rqst "Open the SPI flash array" */
+	TT_SMC_MSG_FLASH_SECURE_OPEN = 0xC9,
+
+	/** @brief @ref flash_secure_password_rqst "Close the SPI flash array" */
+	TT_SMC_MSG_FLASH_SECURE_CLOSE = 0xCA,
+
+	/** @brief @ref flash_secure_provision_rqst "Set the SPI flash password" */
+	TT_SMC_MSG_FLASH_SECURE_PROVISION = 0xCB,
 };
 
 /** @brief Enumeration of characterization submessage IDs */

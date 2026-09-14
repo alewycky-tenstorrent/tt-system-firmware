@@ -45,6 +45,14 @@ zephyr_library_sources(
 
 zephyr_library_sources_ifdef(CONFIG_TT_BH_ARC_RUNTIME_TELEMETRY runtime_telemetry.c)
 
+# Flash write protection is present in the recovery image too: a locked
+# array is exactly the situation recovery has to be able to open.
+zephyr_library_sources_ifdef(CONFIG_TT_BH_ARC_FLASH_SECURE
+  flash_secure.c
+  flash_secure_parts.c
+  flash_secure_xfer.c
+)
+
 # Backend for the chip-info service: the static (no-SPI) one when fwtable is
 # unavailable (recovery), the fwtable-backed one (bh_arc_mission) otherwise.
 zephyr_library_sources_ifndef(CONFIG_BH_FWTABLE chip_info_static.c)
