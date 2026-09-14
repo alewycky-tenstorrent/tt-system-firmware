@@ -23,7 +23,7 @@ manifest:
     - name: zephyr
       remote: tenstorrent
       repo-path: zephyr-fork
-      revision: 3d6af87a30854fa15ff64fe883e54a0bae469210
+      revision: e4666c8d374abffe9dc20f3d156a932b60a86571
       import:
         name-allowlist:
           - cmsis_6
