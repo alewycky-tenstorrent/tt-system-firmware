@@ -243,6 +243,42 @@ static uint8_t read_eeprom_handler(const union request *request, struct response
 	return SpiBlockRead(spi_address, num_bytes, csm_addr);
 }
 
+/** @name WRITE_EEPROM exit codes
+ * @{
+ */
+/** The flash device did not come up, or the request named memory other than
+ * the CSM scratch buffer.
+ */
+#define WRITE_EEPROM_ERR_NOT_READY 1
+/** The flash is locked, or the request pointed outside the CSM scratch
+ * buffer.
+ */
+#define WRITE_EEPROM_ERR_LOCKED    2
+/** The request does not describe a writable span of the device. */
+#define WRITE_EEPROM_ERR_RANGE     3
+/** @} */
+
+/* A write covers whole sectors, because SpiSmartWrite erases the sector the
+ * last byte lands in. Reject a span that would run off the end of the device
+ * here, where it can be named, rather than part way through writing it.
+ */
+static bool spi_range_valid(uint32_t spi_address, uint32_t num_bytes)
+{
+	uint64_t end = (uint64_t)spi_address + num_bytes;
+	uint64_t flash_size;
+
+	/* Not ROUND_UP(), which rounds in an unsigned long and would wrap
+	 * here on a 32 bit target.
+	 */
+	end = (end + SECTOR_SIZE - 1) & ~(uint64_t)(SECTOR_SIZE - 1);
+
+	if (flash_get_size(flash, &flash_size) < 0) {
+		return false;
+	}
+
+	return end <= flash_size;
+}
+
 static uint8_t write_eeprom_handler(const union request *request, struct response *response)
 {
 	uint8_t buffer_mem_type = request->eeprom.buffer_mem_type;
@@ -252,21 +288,33 @@ static uint8_t write_eeprom_handler(const union request *request, struct respons
 
 	if (flash_locked) {
 		/* Flash is locked; cannot write */
-		return 2;
+		return WRITE_EEPROM_ERR_LOCKED;
+	}
+
+	/* What is wrong with these does not depend on the device, so answer
+	 * them the same way whether or not the flash came up.
+	 */
+	if (num_bytes == 0 || num_bytes > UINT32_MAX - spi_address) {
+		return WRITE_EEPROM_ERR_RANGE;
 	}
 
 	if (!device_is_ready(flash)) {
 		/* Flash init failed */
-		return 1;
+		return WRITE_EEPROM_ERR_NOT_READY;
 	}
+
+	if (!spi_range_valid(spi_address, num_bytes)) {
+		return WRITE_EEPROM_ERR_RANGE;
+	}
+
 	if (buffer_mem_type == 0) {
 		/* Make sure that we are only interacting with our csm scratch buffer */
 		if (check_csm_region((uint32_t)csm_addr, num_bytes)) {
-			return 2;
+			return WRITE_EEPROM_ERR_LOCKED;
 		}
 	} else {
 		/* If we aren't reading from the csm; exit with error */
-		return 1;
+		return WRITE_EEPROM_ERR_NOT_READY;
 	}
 
 	return SpiSmartWrite(spi_address, csm_addr, num_bytes);

@@ -658,10 +658,12 @@ ZTEST(msgqueue, test_msg_type_trigger_reset_invalid)
 #define FLASH_JEDEC_ID_GD25LF512MF  0xC8631A
 
 /* A write that reaches the flash driver fails with 1 (flash not ready) in
- * this environment; one refused by the lock fails with 2.
+ * this environment; one refused by the lock fails with 2, and one that does
+ * not describe a writable span of the device with 3.
  */
 #define FLASH_WRITE_NOT_READY 1
 #define FLASH_WRITE_LOCKED    2
+#define FLASH_WRITE_RANGE     3
 
 /* Put the flash back in its boot state: locked, with no board variables
  * accepted. The flash state is static in spi_eeprom.c and outlives a single
@@ -694,13 +696,13 @@ static uint32_t send_flash_unlock(uint8_t num_variable_words, uint32_t verified)
 	return rsp.data[0];
 }
 
-static uint32_t try_eeprom_write(void)
+static uint32_t send_eeprom_write(uint32_t spi_address, uint32_t num_bytes)
 {
 	memset(&req, 0, sizeof(req));
 	memset(&rsp, 0, sizeof(rsp));
 	req.eeprom.command_code = TT_SMC_MSG_WRITE_EEPROM;
-	req.eeprom.spi_address = 0x1000;
-	req.eeprom.num_bytes = 4;
+	req.eeprom.spi_address = spi_address;
+	req.eeprom.num_bytes = num_bytes;
 	req.eeprom.csm_addr = 0x12345678; /* Valid CSM address range */
 	req.eeprom.buffer_mem_type = 0;
 
@@ -709,6 +711,11 @@ static uint32_t try_eeprom_write(void)
 	msgqueue_response_pop(0, &rsp);
 
 	return rsp.data[0];
+}
+
+static uint32_t try_eeprom_write(void)
+{
+	return send_eeprom_write(0x1000, 4);
 }
 
 ZTEST(msgqueue, test_msg_type_flash_unlock)
@@ -802,6 +809,30 @@ ZTEST(msgqueue, test_msg_type_flash_unlock_write_sequence)
 		zassert_equal(try_eeprom_write(), FLASH_WRITE_LOCKED,
 			      "Write after the lock should be refused in cycle %d", cycle);
 	}
+}
+
+ZTEST(msgqueue, test_msg_type_write_eeprom_range)
+{
+	/* A span that cannot be written is named as such, rather than being
+	 * discovered part way through the write and reported as whatever the
+	 * driver happened to return.
+	 */
+	UpdateTelemetryFlashJedecId(FLASH_JEDEC_ID_MT25QU512ABB);
+	flash_lock_reset();
+	zassert_equal(send_flash_unlock(0, 0), 0, "Flash unlock should succeed");
+
+	zassert_equal(send_eeprom_write(0x1000, 0), FLASH_WRITE_RANGE,
+		      "A write of nothing should be refused");
+	zassert_equal(send_eeprom_write(0xFFFFF000, 0x2000), FLASH_WRITE_RANGE,
+		      "A span that wraps past the end of the address space should be refused");
+	zassert_equal(send_eeprom_write(UINT32_MAX, 1), FLASH_WRITE_RANGE,
+		      "A span that ends exactly at the wrap should be refused");
+
+	/* A span that does describe a write still reaches the device, where
+	 * it fails for want of one.
+	 */
+	zassert_equal(send_eeprom_write(0x1000, 4), FLASH_WRITE_NOT_READY,
+		      "A valid span should be passed on to the flash");
 }
 
 ZTEST(msgqueue, test_msg_type_flash_lock)
