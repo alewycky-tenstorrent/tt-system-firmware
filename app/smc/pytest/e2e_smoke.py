@@ -162,6 +162,7 @@ TAG_ASIC_ID_HIGH = 61
 TAG_ASIC_ID_LOW = 62
 TAG_HOST_AICLK_LIMIT = 70
 TAG_KERNEL_THROTTLER = 75
+TAG_FLASH_SECURITY = 81
 
 NUM_PD = 16
 NUM_VM = 8
@@ -750,6 +751,52 @@ def test_flash_write(arc_chip_dut, asic_id):
             assert data == check_data, "SMC SPI write failed"
             logger.info(f"Write to scratch region: 0x{addr:x} passed")
         logger.info("Flash test %d of %d passed", i + 1, NUM_ITERATIONS)
+
+
+def test_flash_security_status(arc_chip_dut, asic_id):
+    """
+    Validates that the SMC reports the state of the flash write protection,
+    both in the message and in telemetry, and that the two agree.
+    """
+    TT_SMC_MSG_FLASH_SECURE_STATUS = 0xC8
+    REASON_NOT_PROVISIONED = 3
+    PART_UNKNOWN = 0
+
+    arc_chip = pyluwen.detect_chips()[asic_id]
+
+    request = [TT_SMC_MSG_FLASH_SECURE_STATUS, 0, 0, 0, 0, 0, 0, 0]
+    response = arc_chip.arc_msg_buf(request)
+
+    assert response[0] == 0, f"Flash security status failed: {response[0]}"
+
+    jedec_id = response[1]
+    state = response[2]
+    part = state & 0xF
+    reason = (state >> 8) & 0xF
+    locked_below = response[3] & 0xFFFF
+    locked_above = response[3] >> 16
+
+    logger.info(
+        "Flash security: jedec 0x%06x part %d reason %d locked %d below, %d above",
+        jedec_id,
+        part,
+        reason,
+        locked_below,
+        locked_above,
+    )
+
+    assert part != PART_UNKNOWN, f"Unrecognised flash part 0x{jedec_id:06x}"
+    assert locked_above == 0, "No block above the lock boundary should be protected"
+
+    # Boards come off the line unprovisioned. A board that has been
+    # provisioned deliberately will not match, which is the point of
+    # reporting it rather than asserting a single state.
+    if reason == REASON_NOT_PROVISIONED:
+        assert locked_below == 0, "An unprovisioned part should protect nothing"
+
+    assert read_telem(arc_chip, TAG_FLASH_SECURITY) == state, (
+        "Telemetry and the message should report the same state"
+    )
 
 
 def get_int_version_from_file(filename) -> int:

@@ -10,16 +10,28 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include <zephyr/devicetree.h>
+#include <zephyr/storage/flash_map.h>
+
 /** @brief The span of flash the chip protects in one step. */
 #define FLASH_LOCK_BLOCK_SIZE 0x10000u
 
 /** @brief Everything below this is protected once the array is closed.
  *
- * Fixed, and the same on every device size we ship. Above it is the region
- * the firmware keeps writing after the array is closed: calibration results
- * and logs.
+ * The same address on every device size we ship. Above it is the region the
+ * firmware keeps writing after the array is closed: calibration results and
+ * logs.
+ *
+ * It comes from the flash map, so that adding a partition that runs past it
+ * is a build failure rather than a device that cannot be protected. Builds
+ * with no flash map of their own, which is to say the tests, get the value
+ * the map uses.
  */
+#if DT_NODE_EXISTS(DT_NODELABEL(lockbnd))
+#define FLASH_LOCK_BOUNDARY PARTITION_OFFSET(lockbnd)
+#else
 #define FLASH_LOCK_BOUNDARY 0xC00000u
+#endif
 
 /** @brief Number of blocks the chip has to protect to cover the boundary. */
 #define FLASH_LOCK_BLOCKS_BELOW (FLASH_LOCK_BOUNDARY / FLASH_LOCK_BLOCK_SIZE)

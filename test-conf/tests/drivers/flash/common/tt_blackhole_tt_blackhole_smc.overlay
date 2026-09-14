@@ -5,8 +5,11 @@
 
 #include <mem.h>
 
+/* Above the lock boundary: the region a protected device can still be
+ * written.
+ */
 storage_partition: &storage {
-	reg = <0x500000 DT_SIZE_K(64)>;
+	reg = <0xD00000 DT_SIZE_K(64)>;
 };
 
 &vuart0 {

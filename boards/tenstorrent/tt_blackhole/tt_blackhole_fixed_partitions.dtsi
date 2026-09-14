@@ -241,11 +241,31 @@ partitions {
 		binary-path = "$BUILD_DIR/mcuboot_magic_test.bin";
 	};
 
-	/* Leave some space for future fixed partitions, if needed. */
+	/*
+	 * Leave some space for future fixed partitions, if needed. They go
+	 * here, below lockbnd: that is the part of the device the flash chip
+	 * protects as one unit once an owner closes it, and anything with a
+	 * binary-path has to be inside it.
+	 */
 
-	/* Free space for storage */
-	storage: partition@500000 {
+	/*
+	 * The boundary of the hardware write protection, and a guard so that
+	 * nothing writable shares a 64 KB protection unit with the last
+	 * protected partition. Not backed by a binary; it exists to name the
+	 * address and to keep the two sides apart.
+	 */
+	lockbnd: partition@c00000 {
+		label = "lockbnd";
+		reg = <0xC00000 DT_SIZE_K(64)>;
+	};
+
+	/*
+	 * Free space for storage. Above the boundary, so the firmware can
+	 * still write it on a protected device, and so can a tenant: nothing
+	 * stored here is trusted.
+	 */
+	storage: partition@d00000 {
 		label = "storage";
-		reg = <0x500000 DT_SIZE_M(59)>;
+		reg = <0xD00000 DT_SIZE_M(51)>;
 	};
 };

@@ -5,8 +5,11 @@
 
 #include <mem.h>
 
+/* Above the lock boundary: the region a protected device can still be
+ * written.
+ */
 storage_partition: &storage {
-	reg = <0x600000 DT_SIZE_K(32)>;
+	reg = <0xD10000 DT_SIZE_K(32)>;
 };
 
 /* Raise CSM to 256KB */

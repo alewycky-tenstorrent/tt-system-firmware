@@ -69,6 +69,34 @@ LOG_MODULE_REGISTER(flash_secure, CONFIG_TT_APP_LOG_LEVEL);
 #define FLASH_SECURE_ERR_STATE         7
 /** @} */
 
+BUILD_ASSERT(FLASH_LOCK_BOUNDARY % FLASH_LOCK_BLOCK_SIZE == 0,
+	     "the lock boundary has to fall on a protection block");
+
+#if DT_NODE_EXISTS(DT_NODELABEL(lockbnd))
+BUILD_ASSERT(PARTITION_SIZE(lockbnd) == FLASH_LOCK_BLOCK_SIZE,
+	     "the guard partition has to be exactly one protection block");
+BUILD_ASSERT(PARTITION_OFFSET(storage) >= FLASH_LOCK_BOUNDARY + FLASH_LOCK_BLOCK_SIZE,
+	     "storage has to start above the guard, not share a block with it");
+/* DT_SIZE_M is a devicetree source spelling, not a C one. */
+#define SMALLEST_DEVICE_WE_WOULD_FIT (16U * 1024U * 1024U)
+BUILD_ASSERT(PARTITION_OFFSET(storage) < SMALLEST_DEVICE_WE_WOULD_FIT,
+	     "storage has to start inside the smallest device we would fit");
+
+/* Everything the build writes an image into has to end up inside the
+ * protected part of the device, or closing it would leave that image
+ * writable by whoever is renting the machine.
+ */
+#define PARTITION_ENDS_BELOW_BOUNDARY(node) \
+	(!DT_NODE_HAS_PROP(node, binary_path) || \
+	 DT_REG_ADDR(node) + DT_REG_SIZE(node) <= FLASH_LOCK_BOUNDARY)
+
+#define ASSERT_PARTITION_BELOW_BOUNDARY(node) \
+	BUILD_ASSERT(PARTITION_ENDS_BELOW_BOUNDARY(node), \
+		     "a partition holding a binary runs past the lock boundary");
+
+DT_FOREACH_CHILD_STATUS_OKAY(DT_PARENT(DT_NODELABEL(lockbnd)), ASSERT_PARTITION_BELOW_BOUNDARY)
+#endif
+
 static struct flash_secure_status status = {
 	.reason = FLASH_SECURE_REASON_IO_ERROR,
 };
