@@ -166,10 +166,37 @@ that landed between an open and a close. Closing again repairs it.
 An unprovisioned board records nothing, because that is the normal state of a
 board nobody has asked to protect.
 
+Tools
+-----
+``tt-flash secure {status,open,close,provision}`` is the tool for this.
+
+:file:`scripts/flash_secure.py` is the same four operations with no
+dependencies at all: the tenstorrent kernel module and this firmware, nothing
+else. All four are single ARC messages, so it talks to ``/dev/tenstorrent/N``
+through one ioctl and never touches the NOC. Use it where tt-flash is not
+installed or not wanted, which includes bring-up hosts, CI runners, and a
+machine whose flash you are about to protect.
+
+.. code-block:: console
+
+   $ ./scripts/flash_secure.py status
+   Device 0: Micron MT25Q (0x20bb20) no password has been set on this chip
+           password set: False, array open: False, image confirmed: True
+           protected blocks: 0 below the boundary, 0 above it
+
+Both tools read the password from a file, ``$TT_FLASH_SECURE_PASSWORD``, or a
+prompt, never from the command line, which every process on the machine can
+see. Both want ``--trusted-window`` before sending one, and
+``--yes-provision-is-permanent`` before setting one.
+
+``./scripts/flash_secure.py selftest`` checks the message encoding and the
+refusals against a fake chip, so the script can be exercised without hardware.
+
 Provisioning a board
 --------------------
 1. Reset the machine out of band, so no tenant is running.
-2. ``tt-flash secure provision`` with a password you have stored somewhere you
+2. ``tt-flash secure provision``, or ``scripts/flash_secure.py provision``,
+   with a password you have stored somewhere you
    will still have it in three years. **There is no way to recover a part whose
    password is lost. The only repair is to replace the chip**, which on UBB
    means swapping a socketed part and on a PCIe card means the board.

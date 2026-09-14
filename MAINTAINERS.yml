@@ -495,6 +495,7 @@ Flash Write Protection:
     - lib/tenstorrent/bh_arc/flash_secure_xfer.c
     - lib/tenstorrent/bh_arc/flash_secure_xfer.h
     - tests/lib/tenstorrent/bh_arc/src/flash_secure.c
+    - scripts/flash_secure.py
     - scripts/flash_secure_bench/
     - doc/services/flash_security/
   labels:
