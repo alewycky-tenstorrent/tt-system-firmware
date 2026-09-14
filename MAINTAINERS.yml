@@ -483,6 +483,23 @@ Telemetry:
   labels:
     - "area: Telemetry"
 
+Flash Write Protection:
+  status: maintained
+  maintainers:
+    - alewycky-tenstorrent
+  files:
+    - lib/tenstorrent/bh_arc/flash_secure.c
+    - lib/tenstorrent/bh_arc/flash_secure.h
+    - lib/tenstorrent/bh_arc/flash_secure_parts.c
+    - lib/tenstorrent/bh_arc/flash_secure_parts.h
+    - lib/tenstorrent/bh_arc/flash_secure_xfer.c
+    - lib/tenstorrent/bh_arc/flash_secure_xfer.h
+    - tests/lib/tenstorrent/bh_arc/src/flash_secure.c
+    - scripts/flash_secure_bench/
+    - doc/services/flash_security/
+  labels:
+    - "area: Flash Security"
+
 Tenstorrent Platforms:
   # Maintainer needed!
   status: odd fixes

@@ -8,6 +8,7 @@ Firmware Services
 
    binary_descriptors/index.rst
    board_variables/index.rst
+   flash_security/index.rst
    kmd_logging/index.rst
    tracing/index.rst
    telemetry/index.rst
