@@ -43,7 +43,8 @@ struct clock_control_tt_grendel_config {
 };
 
 struct clock_control_tt_grendel_data {
-	struct k_spinlock lock;
+	/* Serializes CGM access; FCW is shared by all outputs and lock polls busy-wait */
+	struct k_mutex lock;
 };
 
 static inline void cgm_strobe_reg_update(const struct clock_control_tt_grendel_config *cfg)
@@ -148,7 +149,6 @@ static int clock_control_tt_grendel_on(const struct device *dev, clock_control_s
 	const struct clock_control_tt_grendel_config *cfg = dev->config;
 	struct clock_control_tt_grendel_data *data = dev->data;
 	uint8_t output = (uint8_t)(uintptr_t)sys;
-	k_spinlock_key_t key;
 	uint32_t cgm_enable;
 	int ret;
 
@@ -156,7 +156,7 @@ static int clock_control_tt_grendel_on(const struct device *dev, clock_control_s
 		return -EINVAL;
 	}
 
-	key = k_spin_lock(&data->lock);
+	k_mutex_lock(&data->lock, K_FOREVER);
 
 	cgm_enable = CGM_READ(ENABLES);
 
@@ -172,7 +172,7 @@ static int clock_control_tt_grendel_on(const struct device *dev, clock_control_s
 
 	ret = cgm_wait_for_lock(cfg);
 
-	k_spin_unlock(&data->lock, key);
+	k_mutex_unlock(&data->lock);
 	return ret;
 }
 
@@ -181,18 +181,17 @@ static int clock_control_tt_grendel_off(const struct device *dev, clock_control_
 	const struct clock_control_tt_grendel_config *cfg = dev->config;
 	struct clock_control_tt_grendel_data *data = dev->data;
 	uint8_t output = (uint8_t)(uintptr_t)sys;
-	k_spinlock_key_t key;
 
 	if (output >= CGM_NUM_OUTPUTS) {
 		return -EINVAL;
 	}
 
-	key = k_spin_lock(&data->lock);
+	k_mutex_lock(&data->lock, K_FOREVER);
 
 	cgm_set_postdiv_config(cfg, output, POSTDIV_CONFIG_FORCE_GATE);
 	cgm_strobe_reg_update(cfg);
 
-	k_spin_unlock(&data->lock, key);
+	k_mutex_unlock(&data->lock);
 	return 0;
 }
 
@@ -203,7 +202,6 @@ static int clock_control_tt_grendel_set_rate(const struct device *dev, clock_con
 	struct clock_control_tt_grendel_data *data = dev->data;
 	uint8_t output = (uint8_t)(uintptr_t)sys;
 	uint32_t tgt_rate = (uint32_t)(uintptr_t)rate;
-	k_spinlock_key_t key;
 	uint8_t postdiv = 0;
 	uint8_t fcw_int = 0;
 	uint16_t fcw_frac = 0;
@@ -236,7 +234,7 @@ static int clock_control_tt_grendel_set_rate(const struct device *dev, clock_con
 		return -EINVAL;
 	}
 
-	key = k_spin_lock(&data->lock);
+	k_mutex_lock(&data->lock, K_FOREVER);
 
 	enables = CGM_READ(ENABLES);
 	enables &= ~CGM_ENABLES_FREQ_ACQ_ENABLE_MASK;
@@ -253,7 +251,7 @@ static int clock_control_tt_grendel_set_rate(const struct device *dev, clock_con
 
 	ret = cgm_wait_for_lock(cfg);
 
-	k_spin_unlock(&data->lock, key);
+	k_mutex_unlock(&data->lock);
 	return ret;
 }
 
@@ -263,7 +261,6 @@ static int clock_control_tt_grendel_get_rate(const struct device *dev, clock_con
 	const struct clock_control_tt_grendel_config *cfg = dev->config;
 	struct clock_control_tt_grendel_data *data = dev->data;
 	uint8_t output = (uint8_t)(uintptr_t)sys;
-	k_spinlock_key_t key;
 	uint8_t postdiv_config;
 	uint8_t postdiv;
 	uint32_t fcw_int;
@@ -275,7 +272,7 @@ static int clock_control_tt_grendel_get_rate(const struct device *dev, clock_con
 		return -EINVAL;
 	}
 
-	key = k_spin_lock(&data->lock);
+	k_mutex_lock(&data->lock, K_FOREVER);
 
 	postdiv_config = cgm_get_postdiv_config(cfg, output);
 
@@ -293,13 +290,15 @@ static int clock_control_tt_grendel_get_rate(const struct device *dev, clock_con
 				   (FCW_FRAC_BITS + postdiv));
 	}
 
-	k_spin_unlock(&data->lock, key);
+	k_mutex_unlock(&data->lock);
 	return ret;
 }
 
 static int clock_control_tt_grendel_init(const struct device *dev)
 {
-	ARG_UNUSED(dev);
+	struct clock_control_tt_grendel_data *data = dev->data;
+
+	k_mutex_init(&data->lock);
 
 	return 0;
 }
