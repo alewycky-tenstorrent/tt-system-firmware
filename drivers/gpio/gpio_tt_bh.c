@@ -103,11 +103,8 @@ static int gpio_tt_bh_pin_get_config(const struct device *port, gpio_pin_t pin, 
 static int gpio_tt_bh_port_get_raw(const struct device *port, gpio_port_value_t *value)
 {
 	const struct gpio_tt_bh_config *config = (const struct gpio_tt_bh_config *)port->config;
-	struct gpio_tt_bh_data *data = (struct gpio_tt_bh_data *)port->data;
 
-	K_SPINLOCK(&data->lock) {
-		*value = sys_read32(config->data_addr);
-	}
+	*value = sys_read32(config->data_addr);
 
 	return 0;
 }
