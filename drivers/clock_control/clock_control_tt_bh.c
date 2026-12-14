@@ -158,7 +158,8 @@ struct clock_control_tt_bh_config {
 struct clock_control_tt_bh_data {
 	struct tt_bh_pll_settings settings;
 
-	struct k_spinlock lock;
+	/* Serializes PLL access; a relock busy-waits, so callers must be threads */
+	struct k_mutex lock;
 };
 
 static uint32_t clock_control_tt_bh_read_reg(const struct clock_control_tt_bh_config *config,
@@ -365,7 +366,11 @@ static int clock_control_tt_bh_enable(const struct device *dev, clock_control_su
 	struct clock_control_tt_bh_config *config =
 		(struct clock_control_tt_bh_config *)dev->config;
 	struct clock_control_tt_bh_data *data = (struct clock_control_tt_bh_data *)dev->data;
-	struct tt_bh_pll_settings settings = data->settings;
+	struct tt_bh_pll_settings settings;
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+
+	settings = data->settings;
 
 	switch (clock) {
 	case CLOCK_CONTROL_TT_BH_CLOCK_L2CPUCLK_0:
@@ -382,10 +387,13 @@ static int clock_control_tt_bh_enable(const struct device *dev, clock_control_su
 		break;
 
 	default:
+		k_mutex_unlock(&data->lock);
 		return -ENOSYS;
 	}
 
 	clock_control_tt_bh_update(config, data, &settings);
+
+	k_mutex_unlock(&data->lock);
 	return 0;
 }
 static int clock_control_tt_bh_on(const struct device *dev, clock_control_subsys_t sys)
@@ -410,11 +418,8 @@ static int clock_control_tt_bh_get_rate(const struct device *dev, clock_control_
 	const struct clock_control_tt_bh_config *config =
 		(const struct clock_control_tt_bh_config *)dev->config;
 	struct clock_control_tt_bh_data *data = (struct clock_control_tt_bh_data *)dev->data;
-	k_spinlock_key_t key;
 
-	if (k_spin_trylock(&data->lock, &key) < 0) {
-		return -EBUSY;
-	}
+	k_mutex_lock(&data->lock, K_FOREVER);
 
 	enum clock_control_tt_bh_clock clock = (enum clock_control_tt_bh_clock)(uintptr_t)sys;
 
@@ -447,11 +452,11 @@ static int clock_control_tt_bh_get_rate(const struct device *dev, clock_control_
 		*rate = clock_control_tt_bh_get_freq(config, 3);
 		break;
 	default:
-		k_spin_unlock(&data->lock, key);
+		k_mutex_unlock(&data->lock);
 		return -ENOTSUP;
 	}
 
-	k_spin_unlock(&data->lock, key);
+	k_mutex_unlock(&data->lock);
 	return 0;
 }
 
@@ -467,11 +472,8 @@ static int clock_control_tt_bh_set_rate(const struct device *dev, clock_control_
 	const struct clock_control_tt_bh_config *config =
 		(const struct clock_control_tt_bh_config *)dev->config;
 	struct clock_control_tt_bh_data *data = (struct clock_control_tt_bh_data *)dev->data;
-	k_spinlock_key_t key;
 
-	if (k_spin_trylock(&data->lock, &key) < 0) {
-		return -EBUSY;
-	}
+	k_mutex_lock(&data->lock, K_FOREVER);
 
 	enum clock_control_tt_bh_clock clock = (enum clock_control_tt_bh_clock)(uintptr_t)sys;
 
@@ -481,7 +483,7 @@ static int clock_control_tt_bh_set_rate(const struct device *dev, clock_control_
 			config->refclk_rate, (uint32_t)rate, settings.pll_cntl_1,
 			settings.pll_cntl_5, settings.use_postdiv, 0);
 		if (fbdiv == 0) {
-			k_spin_unlock(&data->lock, key);
+			k_mutex_unlock(&data->lock);
 			return -EINVAL;
 		}
 		settings.pll_cntl_1.f.fbdiv = fbdiv;
@@ -489,7 +491,7 @@ static int clock_control_tt_bh_set_rate(const struct device *dev, clock_control_
 				    settings.pll_cntl_1.f.refdiv;
 
 		if (!IN_RANGE(vco_freq, VCO_MIN_FREQ, VCO_MAX_FREQ)) {
-			k_spin_unlock(&data->lock, key);
+			k_mutex_unlock(&data->lock);
 			return -ERANGE;
 		}
 
@@ -523,11 +525,11 @@ static int clock_control_tt_bh_set_rate(const struct device *dev, clock_control_
 		clock_control_tt_bh_update(config, data, &settings);
 		clock_control_enable_clk_counters(config);
 	} else {
-		k_spin_unlock(&data->lock, key);
+		k_mutex_unlock(&data->lock);
 		return -ENOTSUP;
 	}
 
-	k_spin_unlock(&data->lock, key);
+	k_mutex_unlock(&data->lock);
 	return 0;
 }
 
@@ -537,11 +539,8 @@ static int clock_control_tt_bh_configure(const struct device *dev, clock_control
 	const struct clock_control_tt_bh_config *config =
 		(const struct clock_control_tt_bh_config *)dev->config;
 	struct clock_control_tt_bh_data *data = (struct clock_control_tt_bh_data *)dev->data;
-	k_spinlock_key_t key;
 
-	if (k_spin_trylock(&data->lock, &key) < 0) {
-		return -EBUSY;
-	}
+	k_mutex_lock(&data->lock, K_FOREVER);
 
 	if ((enum clock_control_tt_bh_clock_config)option == CLOCK_CONTROL_TT_BH_CONFIG_BYPASS) {
 		/* No need to bypass refclk as it's not support */
@@ -559,11 +558,11 @@ static int clock_control_tt_bh_configure(const struct device *dev, clock_control
 		/* Disable all external postdivs on all PLLs */
 		clock_control_tt_bh_write_reg(config, PLL_USE_POSTDIV_OFFSET, 0);
 
-		k_spin_unlock(&data->lock, key);
+		k_mutex_unlock(&data->lock);
 		return 0;
 	}
 
-	k_spin_unlock(&data->lock, key);
+	k_mutex_unlock(&data->lock);
 	return -ENOTSUP;
 }
 
@@ -572,12 +571,9 @@ static int clock_control_tt_bh_init(const struct device *dev)
 	const struct clock_control_tt_bh_config *config =
 		(const struct clock_control_tt_bh_config *)dev->config;
 	struct clock_control_tt_bh_data *data = (struct clock_control_tt_bh_data *)dev->data;
-	k_spinlock_key_t key;
 	int ret;
 
-	if (k_spin_trylock(&data->lock, &key) < 0) {
-		return -EBUSY;
-	}
+	k_mutex_init(&data->lock);
 
 	data->settings = config->init_settings;
 	union tt_bh_pll_cntl_0_reg pll_cntl_0;
@@ -623,7 +619,6 @@ static int clock_control_tt_bh_init(const struct device *dev)
 
 	clock_control_enable_clk_counters(config);
 
-	k_spin_unlock(&data->lock, key);
 	return 0;
 }
 
