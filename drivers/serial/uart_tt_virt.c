@@ -329,7 +329,39 @@ void uart_tt_virt_poll_out(const struct device *dev, unsigned char out_char)
 	struct uart_tt_virt_data *data = dev->data;
 	volatile struct tt_vuart *const vuart = data->vuart;
 
+#ifdef CONFIG_UART_INTERRUPT_DRIVEN
+	/* fifo_fill() also produces into the TX ring, from the timer ISR: serialize with it. */
+	bool done = false;
+#ifdef CONFIG_UART_TT_VIRT_TX_BLOCK
+	const uint32_t deadline = k_uptime_get_32() + CONFIG_UART_TT_VIRT_TX_BLOCK_TIMEOUT_MS;
+#endif
+
+	while (true) {
+		K_SPINLOCK(&data->vuart_lock) {
+			/* Drop the lock only to wait for the host */
+			if (!IS_ENABLED(CONFIG_UART_TT_VIRT_TX_BLOCK) ||
+			    !tt_vuart_buf_full(vuart->tx_head, vuart->tx_tail, vuart->tx_cap)) {
+				tt_vuart_poll_out(vuart, out_char, TT_VUART_ROLE_DEVICE);
+				done = true;
+			}
+		}
+
+		if (done) {
+			return;
+		}
+
+#ifdef CONFIG_UART_TT_VIRT_TX_BLOCK
+		if ((int32_t)(k_uptime_get_32() - deadline) >= 0) {
+			K_SPINLOCK(&data->vuart_lock) {
+				++vuart->tx_oflow;
+			}
+			return;
+		}
+#endif
+	}
+#else
 	tt_vuart_poll_out(vuart, out_char, TT_VUART_ROLE_DEVICE);
+#endif
 }
 
 static DEVICE_API(uart, uart_tt_virt_api) = {
