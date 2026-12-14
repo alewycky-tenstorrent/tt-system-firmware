@@ -50,30 +50,33 @@ void SendPcieMsi(uint8_t x, uint8_t y, uint32_t vector_id)
 {
 	BH_PCIE_DWC_PCIE_USP_PF0_MSI_CAP_HDL_PATH_E982B20F_PCI_MSI_CAP_ID_NEXT_CTRL_REG_reg_u
 		pci_msi_cap;
-	k_spinlock_key_t key = k_spin_lock(&msi_lock);
 
+	/* DBI reads go through PCIE_DBI_REG_TLB, which is set up once at init */
 	pci_msi_cap.val =
 		ReadDbiReg(BH_PCIE_DWC_PCIE_USP_PF0_MSI_CAP_PCI_MSI_CAP_ID_NEXT_CTRL_REG_REG_ADDR);
 	uint32_t vectors_allowed = GetVectorsAllowed(pci_msi_cap.f.pci_msi_multiple_msg_en);
 
-	if (pci_msi_cap.f.pci_msi_enable && vector_id < vectors_allowed) {
-		uint32_t msi_addr_lo =
-			ReadDbiReg(BH_PCIE_DWC_PCIE_USP_PF0_MSI_CAP_MSI_CAP_OFF_04H_REG_REG_ADDR);
-		uint32_t msi_addr_hi =
-			ReadDbiReg(BH_PCIE_DWC_PCIE_USP_PF0_MSI_CAP_MSI_CAP_OFF_08H_REG_REG_ADDR);
-		uint64_t msi_addr = ((uint64_t)msi_addr_hi << 32) | msi_addr_lo;
-		uint32_t msi_data =
-			ReadDbiReg(BH_PCIE_DWC_PCIE_USP_PF0_MSI_CAP_MSI_CAP_OFF_0CH_REG_REG_ADDR);
-		msi_data += vector_id;
+	if (!pci_msi_cap.f.pci_msi_enable || vector_id >= vectors_allowed) {
+		return;
+	}
 
-		const uint8_t ring = 0;
-		const uint8_t tlb_num = 12;
+	uint32_t msi_addr_lo =
+		ReadDbiReg(BH_PCIE_DWC_PCIE_USP_PF0_MSI_CAP_MSI_CAP_OFF_04H_REG_REG_ADDR);
+	uint32_t msi_addr_hi =
+		ReadDbiReg(BH_PCIE_DWC_PCIE_USP_PF0_MSI_CAP_MSI_CAP_OFF_08H_REG_REG_ADDR);
+	uint64_t msi_addr = ((uint64_t)msi_addr_hi << 32) | msi_addr_lo;
+	uint32_t msi_data =
+		ReadDbiReg(BH_PCIE_DWC_PCIE_USP_PF0_MSI_CAP_MSI_CAP_OFF_0CH_REG_REG_ADDR);
 
+	msi_data += vector_id;
+
+	const uint8_t ring = 0;
+	const uint8_t tlb_num = 12;
+
+	K_SPINLOCK(&msi_lock) {
 		NOC2AXITlbSetup(ring, tlb_num, x, y, msi_addr);
 		NOC2AXIWrite32(ring, tlb_num, msi_addr, msi_data);
 	}
-
-	k_spin_unlock(&msi_lock, key);
 }
 
 void SendHostDoorbellMsi(void)
