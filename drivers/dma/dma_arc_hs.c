@@ -88,8 +88,7 @@ struct arc_dma_channel {
 	struct dma_config config;
 	struct dma_block_config block_config; /* Copy of first block config */
 	uint32_t handle;
-	uint32_t block_count;      /* Total number of blocks */
-	struct k_spinlock hw_lock; /* Per-channel hardware access lock */
+	uint32_t block_count; /* Total number of blocks */
 };
 
 struct arc_dma_config {
@@ -112,7 +111,13 @@ struct arc_dma_data {
 	/* Array of channels - will point to instance-specific array */
 	struct arc_dma_channel *channels;
 	atomic_t channels_atomic[ARC_DMA_ATOMIC_WORDS];
+	/*
+	 * Protects channel state and the server's done bits, and keeps a push sequence on this
+	 * core's DMA client registers (no migration while held). Taken by the ISR.
+	 */
 	struct k_spinlock lock;
+	/* Serializes dma_arc_hs_transfer(), which owns transfer_blocks */
+	struct k_mutex transfer_lock;
 	/* Static block array for splitting large transfers - sized by max descriptors */
 	struct dma_block_config *transfer_blocks;
 	/* Polling support - only used when interrupts are not available */
@@ -183,11 +188,21 @@ static uint32_t dma_arc_hs_get_done_hw(uint32_t handle)
 }
 #endif /* !DT_ALL_INST_HAS_PROP_STATUS_OKAY(interrupts) */
 
+static uint32_t dma_arc_hs_attr(const struct arc_dma_config *dev_config)
+{
+	if (dev_config->interrupts_available) {
+		return ARC_DMA_INT_EN_ATTR | ARC_DMA_NP_ATTR;
+	}
+
+	return ARC_DMA_SET_DONE_ATTR | ARC_DMA_NP_ATTR;
+}
+
 static int dma_arc_hs_config(const struct device *dev, uint32_t channel, struct dma_config *config)
 {
 	const struct arc_dma_config *dev_config = dev->config;
 	struct arc_dma_data *data = dev->data;
 	struct arc_dma_channel *chan;
+	bool allocated = false;
 
 	if (channel >= dev_config->channels) {
 		LOG_ERR("Invalid channel %u", channel);
@@ -227,9 +242,7 @@ static int dma_arc_hs_config(const struct device *dev, uint32_t channel, struct 
 		if (chan->state == ARC_DMA_FREE) {
 			/* Update atomic bitmap for consistency with DMA framework */
 			atomic_set_bit(data->channels_atomic, channel);
-			LOG_DBG("Implicitly allocated channel %u", channel);
-		} else {
-			LOG_DBG("Channel %u already allocated", channel);
+			allocated = true;
 		}
 
 		chan->config = *config;
@@ -238,14 +251,12 @@ static int dma_arc_hs_config(const struct device *dev, uint32_t channel, struct 
 		chan->state = ARC_DMA_PREPARED;
 
 		/* Make a copy of the first block configuration */
-		if (config->head_block) {
-			chan->block_config = *config->head_block;
-			/* Update the config to point to our copy */
-			chan->config.head_block = &chan->block_config;
-		}
+		chan->block_config = *config->head_block;
+		/* Update the config to point to our copy */
+		chan->config.head_block = &chan->block_config;
 	}
 
-	LOG_DBG("Configured channel %u", channel);
+	LOG_DBG("Configured channel %u%s", channel, allocated ? " (implicitly allocated)" : "");
 	return 0;
 }
 
@@ -253,107 +264,95 @@ static int dma_arc_hs_start(const struct device *dev, uint32_t channel)
 {
 	const struct arc_dma_config *dev_config = dev->config;
 	struct arc_dma_data *data = dev->data;
+	const uint32_t attr = dma_arc_hs_attr(dev_config);
 	struct arc_dma_channel *chan;
 	struct dma_block_config *block;
-	uint32_t attr;
-	uint32_t block_idx = 0;
 	uint32_t current_channel = channel;
-	k_spinlock_key_t data_key, hw_key;
+	uint32_t block_idx = 0;
+	bool already_active = false;
+	k_spinlock_key_t key;
+	int ret = 0;
 
 	if (channel >= dev_config->channels) {
 		LOG_ERR("Invalid channel %u", channel);
 		return -EINVAL;
 	}
 
-	data_key = k_spin_lock(&data->lock);
+	chan = &data->channels[channel];
 
-	/* Mark all channels in the linking chain as PREPARED, similar to dma_emul */
-	while (true) {
-		chan = &data->channels[current_channel];
+	/*
+	 * Held from the first push until the handle is stored: the pushes go through this core's
+	 * DMA client registers, and the ISR must not see the done bit before the handle.
+	 */
+	key = k_spin_lock(&data->lock);
 
-		if (chan->state == ARC_DMA_FREE) {
-			LOG_ERR("Channel %u not allocated", current_channel);
-			k_spin_unlock(&data->lock, data_key);
-			return -EINVAL;
+	/* Every channel in the linking chain must be allocated */
+	for (uint32_t i = 0; i < dev_config->channels; i++) {
+		struct arc_dma_channel *c = &data->channels[current_channel];
+
+		if (c->state == ARC_DMA_FREE) {
+			ret = -EINVAL;
+			break;
 		}
 
-		if (chan->config.source_chaining_en || chan->config.dest_chaining_en) {
-			LOG_DBG("Channel %u linked to channel %u", current_channel,
-				chan->config.linked_channel);
-			current_channel = chan->config.linked_channel;
-		} else {
+		if (!c->config.source_chaining_en && !c->config.dest_chaining_en) {
+			break;
+		}
+
+		current_channel = c->config.linked_channel;
+		if (current_channel >= dev_config->channels) {
+			ret = -EINVAL;
 			break;
 		}
 	}
 
-	/* Reset to starting channel and perform the actual start */
-	current_channel = channel;
-	chan = &data->channels[current_channel];
+	block = chan->config.head_block;
 
-	if (chan->state == ARC_DMA_ACTIVE) {
-		LOG_WRN("Channel %u already active", current_channel);
-		k_spin_unlock(&data->lock, data_key);
-		return 0;
+	if (ret == 0 && chan->state == ARC_DMA_ACTIVE) {
+		already_active = true;
+	} else if (ret == 0 && block == NULL) {
+		ret = -ENODATA;
+	} else if (ret == 0) {
+		/* Queue all blocks in the scatter-gather list */
+		dma_arc_hs_start_hw(channel, (const void *)block->source_address,
+				    (void *)block->dest_address, block->block_size, attr);
+
+		/* Queue remaining blocks using dma_next (channel already selected) */
+		for (block_idx = 1, block = block->next_block;
+		     block != NULL && block_idx < chan->config.block_count;
+		     block_idx++, block = block->next_block) {
+			dma_arc_hs_next_hw((const void *)block->source_address,
+					   (void *)block->dest_address, block->block_size, attr);
+		}
+
+		/* Handle of the last block - when it completes, all blocks are done */
+		chan->handle = dma_arc_hs_get_handle_hw();
+		chan->state = ARC_DMA_ACTIVE;
+		chan->block_count = chan->config.block_count;
 	}
 
-	block = chan->config.head_block;
-	if (!block) {
-		LOG_ERR("No block configuration for channel %u", current_channel);
-		k_spin_unlock(&data->lock, data_key);
+	k_spin_unlock(&data->lock, key);
+
+	if (ret == -EINVAL) {
+		LOG_ERR("Channel %u not allocated or linked to an invalid channel",
+			current_channel);
+		return ret;
+	}
+	if (ret == -ENODATA) {
+		LOG_ERR("No block configuration for channel %u", channel);
 		return -EINVAL;
 	}
-
-	/* Select attribute based on interrupt availability */
-	if (dev_config->interrupts_available) {
-		attr = ARC_DMA_INT_EN_ATTR | ARC_DMA_NP_ATTR;
-	} else {
-		attr = ARC_DMA_SET_DONE_ATTR | ARC_DMA_NP_ATTR;
+	if (already_active) {
+		LOG_WRN("Channel %u already active", channel);
+		return 0;
 	}
-
-	/* Lock hardware access for this channel */
-	hw_key = k_spin_lock(&chan->hw_lock);
-
-	/* Queue all blocks in the scatter-gather list */
-	LOG_DBG("Starting %u block(s) on channel %u", chan->config.block_count, current_channel);
-
-	/* Start first block */
-	LOG_DBG("Block %u: src=0x%x, dst=0x%x, size=%u", block_idx, (uint32_t)block->source_address,
-		(uint32_t)block->dest_address, block->block_size);
-
-	dma_arc_hs_start_hw(current_channel, (const void *)block->source_address,
-			    (void *)block->dest_address, block->block_size, attr);
-	block_idx++;
-	block = block->next_block;
-
-	/* Queue remaining blocks using dma_next (channel already selected) */
-	while (block != NULL && block_idx < chan->config.block_count) {
-		LOG_DBG("Block %u: src=0x%x, dst=0x%x, size=%u", block_idx,
-			(uint32_t)block->source_address, (uint32_t)block->dest_address,
-			block->block_size);
-
-		dma_arc_hs_next_hw((const void *)block->source_address, (void *)block->dest_address,
-				   block->block_size, attr);
-		block_idx++;
-		block = block->next_block;
-	}
-
-	/* Get handle for the last block - when it completes, all blocks are done */
-	chan->handle = dma_arc_hs_get_handle_hw();
-	chan->state = ARC_DMA_ACTIVE;
-	chan->block_count = chan->config.block_count;
-
-	LOG_DBG("HW transfer started: ch=%u, last_handle=%u, blocks=%u", current_channel,
-		chan->handle, chan->block_count);
-
-	k_spin_unlock(&chan->hw_lock, hw_key);
-	k_spin_unlock(&data->lock, data_key);
 
 	/* Schedule completion work for polling mode if interrupts are not available */
 	if (!dev_config->interrupts_available) {
 		k_work_schedule(&data->completion_work, K_MSEC(1));
 	}
 
-	LOG_DBG("Started DMA transfer on channel %u, handle %u", current_channel, chan->handle);
+	LOG_DBG("Started %u block(s) on channel %u", block_idx, channel);
 	return 0;
 }
 
@@ -362,34 +361,28 @@ static int dma_arc_hs_stop(const struct device *dev, uint32_t channel)
 	const struct arc_dma_config *dev_config = dev->config;
 	struct arc_dma_data *data = dev->data;
 	struct arc_dma_channel *chan;
-	k_spinlock_key_t data_key, hw_key;
+	int ret = 0;
 
 	if (channel >= dev_config->channels) {
 		LOG_ERR("Invalid channel %u", channel);
 		return -EINVAL;
 	}
 
-	data_key = k_spin_lock(&data->lock);
-	chan = &data->channels[channel];
+	K_SPINLOCK(&data->lock) {
+		chan = &data->channels[channel];
 
-	if (chan->state == ARC_DMA_FREE) {
+		if (chan->state == ARC_DMA_FREE) {
+			ret = -EINVAL;
+		} else if (chan->state == ARC_DMA_ACTIVE) {
+			chan->state = ARC_DMA_IDLE;
+			dma_arc_hs_clear_done_hw(chan->handle);
+		}
+	}
+
+	if (ret < 0) {
 		LOG_ERR("Channel %u not allocated", channel);
-		k_spin_unlock(&data->lock, data_key);
-		return -EINVAL;
+		return ret;
 	}
-
-	if (chan->state != ARC_DMA_ACTIVE) {
-		k_spin_unlock(&data->lock, data_key);
-		return 0;
-	}
-
-	/* Lock hardware access for this channel */
-	hw_key = k_spin_lock(&chan->hw_lock);
-	chan->state = ARC_DMA_IDLE;
-	dma_arc_hs_clear_done_hw(chan->handle);
-
-	k_spin_unlock(&chan->hw_lock, hw_key);
-	k_spin_unlock(&data->lock, data_key);
 
 	LOG_DBG("Stopped DMA transfer on channel %u", channel);
 	return 0;
@@ -428,54 +421,72 @@ static void dma_arc_hs_trigger_linked_channel(const struct device *dev, struct a
 					      struct arc_dma_channel *triggering_chan,
 					      uint32_t linked_ch_id)
 {
-	k_spinlock_key_t data_key, linked_hw_key;
-	struct arc_dma_channel *linked_chan;
+	const uint32_t attr = dma_arc_hs_attr(dev->config);
+	struct arc_dma_channel *linked_chan = &data->channels[linked_ch_id];
+	enum arc_dma_channel_state state = ARC_DMA_FREE;
+	size_t transfer_size = 0;
 
-	LOG_DBG("Channel linking: trying to trigger channel %u", linked_ch_id);
+	K_SPINLOCK(&data->lock) {
+		state = linked_chan->state;
+		if (state != ARC_DMA_PREPARED) {
+			K_SPINLOCK_BREAK;
+		}
 
-	/* Re-acquire global lock only to safely read the linked channel state */
-	data_key = k_spin_lock(&data->lock);
-	linked_chan = &data->channels[linked_ch_id];
+		struct dma_block_config *block = linked_chan->config.head_block;
 
-	if (linked_chan->state != ARC_DMA_PREPARED) {
-		k_spin_unlock(&data->lock, data_key);
-		LOG_WRN("Linked channel %u not ready (state=%d)", linked_ch_id, linked_chan->state);
+		transfer_size = dma_arc_hs_calc_linked_transfer_size(
+			triggering_chan, block, linked_chan->config.source_burst_length);
+
+		dma_arc_hs_start_hw(linked_ch_id, (const void *)block->source_address,
+				    (void *)(uintptr_t)block->dest_address, transfer_size, attr);
+
+		linked_chan->handle = dma_arc_hs_get_handle_hw();
+		linked_chan->state = ARC_DMA_ACTIVE;
+		linked_chan->block_count = linked_chan->config.block_count;
+	}
+
+	if (state != ARC_DMA_PREPARED) {
+		LOG_WRN("Linked channel %u not ready (state=%d)", linked_ch_id, state);
 		return;
 	}
 
-	/* Grab everything we need from the linked channel while protected */
-	struct dma_block_config *block = linked_chan->config.head_block;
-	uint32_t burst_len = linked_chan->config.source_burst_length;
-	dma_addr_t src_addr = block->source_address;
-	dma_addr_t dst_addr = block->dest_address;
+	LOG_DBG("Linked channel %u started (size %zu)", linked_ch_id, transfer_size);
+}
 
-	k_spin_unlock(&data->lock, data_key);
+/* What to do for a channel whose transfer completed, captured under data->lock */
+struct arc_dma_completion {
+	dma_callback_t callback;
+	void *callback_arg;
+	uint32_t linked_ch;
+	bool trigger_linked;
+};
 
-	/* Now safely start the linked transfer under its own hw_lock */
-	linked_hw_key = k_spin_lock(&linked_chan->hw_lock);
+/* Caller holds data->lock */
+static void dma_arc_hs_complete_locked(struct arc_dma_channel *chan,
+				       struct arc_dma_completion *done)
+{
+	chan->state = ARC_DMA_IDLE;
+	done->callback = chan->callback;
+	done->callback_arg = chan->callback_arg;
+	done->linked_ch = chan->config.linked_channel;
+	done->trigger_linked = chan->config.source_chaining_en || chan->config.dest_chaining_en;
+}
 
-	size_t transfer_size =
-		dma_arc_hs_calc_linked_transfer_size(triggering_chan, block, burst_len);
+/* Caller must not hold data->lock */
+static void dma_arc_hs_dispatch(const struct device *dev, struct arc_dma_data *data,
+				uint32_t channel, const struct arc_dma_completion *done)
+{
 	const struct arc_dma_config *dev_config = dev->config;
-	uint32_t attr;
 
-	/* Select attribute based on interrupt availability */
-	if (dev_config->interrupts_available) {
-		attr = ARC_DMA_INT_EN_ATTR | ARC_DMA_NP_ATTR;
-	} else {
-		attr = ARC_DMA_SET_DONE_ATTR | ARC_DMA_NP_ATTR;
+	if (done->callback != NULL) {
+		done->callback(dev, done->callback_arg, channel, 0);
 	}
 
-	dma_arc_hs_start_hw(linked_ch_id, (const void *)src_addr, (void *)(uintptr_t)dst_addr,
-			    transfer_size, attr);
-
-	linked_chan->handle = dma_arc_hs_get_handle_hw();
-	linked_chan->state = ARC_DMA_ACTIVE;
-	linked_chan->block_count = linked_chan->config.block_count;
-
-	LOG_DBG("Linked channel %u started (size %zu)", linked_ch_id, transfer_size);
-
-	k_spin_unlock(&linked_chan->hw_lock, linked_hw_key);
+	/* Trigger linked channel if channel linking is enabled */
+	if (done->trigger_linked && done->linked_ch < dev_config->channels) {
+		dma_arc_hs_trigger_linked_channel(dev, data, &data->channels[channel],
+						  done->linked_ch);
+	}
 }
 
 #if !DT_ALL_INST_HAS_PROP_STATUS_OKAY(interrupts)
@@ -483,50 +494,36 @@ static int dma_arc_hs_status_poll(const struct device *dev, struct arc_dma_chann
 				  struct dma_status *stat)
 {
 	struct arc_dma_data *data = dev->data;
-	k_spinlock_key_t data_key, hw_key;
-
-	data_key = k_spin_lock(&data->lock);
 	uint32_t channel = chan - data->channels;
+	struct arc_dma_completion done = {0};
+	bool completed = false;
 
-	hw_key = k_spin_lock(&chan->hw_lock);
-	uint32_t done_status = dma_arc_hs_get_done_hw(chan->handle);
-
-	if (done_status == 0) {
-		/* Transfer still in progress */
-		stat->busy = true;
-		if (chan->config.head_block) {
-			stat->pending_length = chan->config.head_block->block_size;
+	K_SPINLOCK(&data->lock) {
+		if (chan->state != ARC_DMA_ACTIVE) {
+			stat->busy = false;
+			K_SPINLOCK_BREAK;
 		}
-		k_spin_unlock(&chan->hw_lock, hw_key);
-		k_spin_unlock(&data->lock, data_key);
-	} else {
-		/* Capture values while holding lock */
-		dma_callback_t callback = chan->callback;
-		const struct arc_dma_config *dev_config = dev->config;
-		void *callback_arg = chan->callback_arg;
-		uint32_t linked_ch = chan->config.linked_channel;
-		bool trigger_linked = (chan->config.source_chaining_en != 0U) ||
-				      (chan->config.dest_chaining_en != 0U);
 
-		/* Transfer completed - update state and call callbacks */
-		LOG_DBG("Channel %u transfer completed", channel);
+		if (dma_arc_hs_get_done_hw(chan->handle) == 0) {
+			/* Transfer still in progress */
+			stat->busy = true;
+			if (chan->config.head_block) {
+				stat->pending_length = chan->config.head_block->block_size;
+			}
+			K_SPINLOCK_BREAK;
+		}
+
 		dma_arc_hs_clear_done_hw(chan->handle);
-		chan->state = ARC_DMA_IDLE;
-
-		k_spin_unlock(&chan->hw_lock, hw_key);
-		k_spin_unlock(&data->lock, data_key);
-		/* hw_lock released – safe to call user callback */
-
-		if (callback != NULL) {
-			callback(dev, callback_arg, channel, 0);
-		}
-
-		/* Trigger linked channel if channel linking is enabled */
-		if (trigger_linked && linked_ch < dev_config->channels) {
-			dma_arc_hs_trigger_linked_channel(dev, data, chan, linked_ch);
-		}
+		dma_arc_hs_complete_locked(chan, &done);
 		stat->busy = false;
+		completed = true;
 	}
+
+	if (completed) {
+		LOG_DBG("Channel %u transfer completed", channel);
+		dma_arc_hs_dispatch(dev, data, channel, &done);
+	}
+
 	return 0;
 }
 #else
@@ -546,7 +543,8 @@ static int dma_arc_hs_get_status(const struct device *dev, uint32_t channel,
 	const struct arc_dma_config *dev_config = dev->config;
 	struct arc_dma_data *data = dev->data;
 	struct arc_dma_channel *chan;
-	k_spinlock_key_t data_key;
+	bool poll = false;
+	int ret = 0;
 
 	/* Validate inputs */
 	if (channel >= dev_config->channels || !stat) {
@@ -558,37 +556,29 @@ static int dma_arc_hs_get_status(const struct device *dev, uint32_t channel,
 	stat->dir = MEMORY_TO_MEMORY;
 	stat->busy = false;
 
-	data_key = k_spin_lock(&data->lock);
 	chan = &data->channels[channel];
 
-	/* Check if channel is allocated */
-	if (chan->state == ARC_DMA_FREE) {
-		k_spin_unlock(&data->lock, data_key);
-		return -EINVAL;
-	}
-
-	/* Check if the channel is active */
-	if (chan->state != ARC_DMA_ACTIVE) {
-		k_spin_unlock(&data->lock, data_key);
-		return 0;
-	}
-
-	/*
-	 * Interrupt Mode: Simple busy check.
-	 * The interrupt handler will manage state changes and callbacks.
-	 */
-	if (dev_config->interrupts_available) {
-		stat->busy = true;
-		if (chan->config.head_block) {
-			stat->pending_length = chan->config.head_block->block_size;
+	K_SPINLOCK(&data->lock) {
+		if (chan->state == ARC_DMA_FREE) {
+			ret = -EINVAL;
+		} else if (chan->state != ARC_DMA_ACTIVE) {
+			/* Idle or prepared: not busy */
+		} else if (dev_config->interrupts_available) {
+			/* The interrupt handler manages state changes and callbacks */
+			stat->busy = true;
+			if (chan->config.head_block) {
+				stat->pending_length = chan->config.head_block->block_size;
+			}
+		} else {
+			poll = true;
 		}
-		k_spin_unlock(&data->lock, data_key);
-		return 0;
 	}
 
-	/* Poll the status of the channel */
-	k_spin_unlock(&data->lock, data_key);
-	return dma_arc_hs_status_poll(dev, chan, stat);
+	if (poll) {
+		return dma_arc_hs_status_poll(dev, chan, stat);
+	}
+
+	return ret;
 }
 
 static int dma_arc_hs_get_attribute(const struct device *dev, uint32_t type, uint32_t *value)
@@ -606,70 +596,22 @@ static int dma_arc_hs_get_attribute(const struct device *dev, uint32_t type, uin
 	return 0;
 }
 
-int dma_arc_hs_transfer(const struct device *dev, uint32_t channel, const void *src, void *dst,
-			size_t len, k_timeout_t timeout)
+/* Caller holds data->transfer_lock, which owns data->transfer_blocks */
+static int dma_arc_hs_transfer_locked(const struct device *dev, uint32_t channel,
+				      uintptr_t src_addr, uintptr_t dst_addr, size_t len,
+				      size_t num_blocks, k_timeout_t timeout)
 {
 	const struct arc_dma_config *dev_config = dev->config;
 	struct arc_dma_data *data = dev->data;
+	struct dma_block_config *blocks = data->transfer_blocks;
+	size_t max_block_size = dev_config->max_block_size;
 	struct dma_config cfg = {0};
 	struct dma_status stat;
 	k_timepoint_t end_time;
+	size_t remaining = len;
 	int rc;
-	size_t num_blocks;
-	size_t max_block_size;
-
-	if (!device_is_ready(dev)) {
-		LOG_ERR("DMA device not ready");
-		return -ENODEV;
-	}
-
-	if (len == 0) {
-		return 0;
-	}
-
-	/* Get alignment requirement from driver */
-	uint32_t required_alignment;
-	int ret = dma_get_attribute(dev, DMA_ATTR_BUFFER_ADDRESS_ALIGNMENT, &required_alignment);
-
-	if (ret < 0) {
-		LOG_ERR("Failed to get buffer address alignment: %d", ret);
-		return ret;
-	}
-
-	/* Validate address alignment */
-	uint32_t alignment_mask = required_alignment - 1;
-
-	if (((uintptr_t)src & alignment_mask) || ((uintptr_t)dst & alignment_mask)) {
-		LOG_ERR("src/dst not aligned to %u bytes", required_alignment);
-		return -EINVAL;
-	}
-
-	if (channel >= dev_config->channels) {
-		LOG_ERR("Invalid channel %u", channel);
-		return -EINVAL;
-	}
-
-	/* Get maximum block size from device tree configuration */
-	max_block_size = dev_config->max_block_size;
-
-	/* Calculate number of blocks needed to split the transfer */
-	num_blocks = (len + max_block_size - 1) / max_block_size;
-
-	/* Check if we exceed the maximum number of descriptors */
-	if (num_blocks > dev_config->descriptors) {
-		LOG_ERR("Transfer size %zu requires %zu blocks but only %u descriptors available",
-			len, num_blocks, dev_config->descriptors);
-		return -EINVAL;
-	}
-
-	/* Use statically allocated transfer_blocks array (no malloc needed) */
-	struct dma_block_config *blocks = data->transfer_blocks;
 
 	/* Split the transfer into multiple blocks */
-	size_t remaining = len;
-	uintptr_t src_addr = (uintptr_t)src;
-	uintptr_t dst_addr = (uintptr_t)dst;
-
 	for (size_t i = 0; i < num_blocks; i++) {
 		size_t block_len = (remaining > max_block_size) ? max_block_size : remaining;
 
@@ -725,72 +667,89 @@ int dma_arc_hs_transfer(const struct device *dev, uint32_t channel, const void *
 	return -ETIMEDOUT;
 }
 
+int dma_arc_hs_transfer(const struct device *dev, uint32_t channel, const void *src, void *dst,
+			size_t len, k_timeout_t timeout)
+{
+	const struct arc_dma_config *dev_config = dev->config;
+	struct arc_dma_data *data = dev->data;
+	size_t num_blocks;
+	size_t max_block_size;
+	int rc;
+
+	if (!device_is_ready(dev)) {
+		LOG_ERR("DMA device not ready");
+		return -ENODEV;
+	}
+
+	if (len == 0) {
+		return 0;
+	}
+
+	/* Get alignment requirement from driver */
+	uint32_t required_alignment;
+	int ret = dma_get_attribute(dev, DMA_ATTR_BUFFER_ADDRESS_ALIGNMENT, &required_alignment);
+
+	if (ret < 0) {
+		LOG_ERR("Failed to get buffer address alignment: %d", ret);
+		return ret;
+	}
+
+	/* Validate address alignment */
+	uint32_t alignment_mask = required_alignment - 1;
+
+	if (((uintptr_t)src & alignment_mask) || ((uintptr_t)dst & alignment_mask)) {
+		LOG_ERR("src/dst not aligned to %u bytes", required_alignment);
+		return -EINVAL;
+	}
+
+	if (channel >= dev_config->channels) {
+		LOG_ERR("Invalid channel %u", channel);
+		return -EINVAL;
+	}
+
+	/* Get maximum block size from device tree configuration */
+	max_block_size = dev_config->max_block_size;
+
+	/* Calculate number of blocks needed to split the transfer */
+	num_blocks = (len + max_block_size - 1) / max_block_size;
+
+	/* Check if we exceed the maximum number of descriptors */
+	if (num_blocks > dev_config->descriptors) {
+		LOG_ERR("Transfer size %zu requires %zu blocks but only %u descriptors available",
+			len, num_blocks, dev_config->descriptors);
+		return -EINVAL;
+	}
+
+	/* The channel's config keeps pointers into transfer_blocks until the transfer ends */
+	k_mutex_lock(&data->transfer_lock, K_FOREVER);
+	rc = dma_arc_hs_transfer_locked(dev, channel, (uintptr_t)src, (uintptr_t)dst, len,
+					num_blocks, timeout);
+	k_mutex_unlock(&data->transfer_lock);
+
+	return rc;
+}
+
 #if !DT_ALL_INST_HAS_PROP_STATUS_OKAY(interrupts)
 static void dma_arc_hs_check_completion(const struct device *dev, uint32_t channel)
 {
 	struct arc_dma_data *data = dev->data;
-	const struct arc_dma_config *dev_config = dev->config;
-	struct arc_dma_channel *chan;
-	uint32_t handle;
-	void *callback_arg;
-	bool trigger_linked = false;
-	uint32_t linked_ch = 0U;
-	dma_callback_t callback;
-	k_spinlock_key_t data_key, hw_key;
+	struct arc_dma_channel *chan = &data->channels[channel];
+	struct arc_dma_completion done = {0};
+	bool completed = false;
 
-	data_key = k_spin_lock(&data->lock);
-	chan = &data->channels[channel];
+	K_SPINLOCK(&data->lock) {
+		if (chan->state != ARC_DMA_ACTIVE || dma_arc_hs_get_done_hw(chan->handle) == 0) {
+			K_SPINLOCK_BREAK;
+		}
 
-	if (chan->state != ARC_DMA_ACTIVE) {
-		k_spin_unlock(&data->lock, data_key);
-		return;
+		dma_arc_hs_clear_done_hw(chan->handle);
+		dma_arc_hs_complete_locked(chan, &done);
+		completed = true;
 	}
 
-	/* Copy the minimal state we need for the rest of the function */
-	handle = chan->handle;
-	callback = chan->callback;
-	callback_arg = chan->callback_arg;
-
-	if ((chan->config.source_chaining_en != 0U) || (chan->config.dest_chaining_en != 0U)) {
-		trigger_linked = true;
-		linked_ch = chan->config.linked_channel;
-	}
-
-	k_spin_unlock(&data->lock, data_key);
-
-	/* Lock hardware access for this channel */
-	hw_key = k_spin_lock(&chan->hw_lock);
-
-	/* Re-check state after acquiring hw_lock in case channel was stopped concurrently */
-	if (chan->state != ARC_DMA_ACTIVE) {
-		k_spin_unlock(&chan->hw_lock, hw_key);
-		return;
-	}
-
-	/* Check hardware status directly */
-	uint32_t done_status = dma_arc_hs_get_done_hw(handle);
-
-	if (done_status == 0) {
-		/* Transfer still running */
-		k_spin_unlock(&chan->hw_lock, hw_key);
-		return;
-	}
-
-	/* Transfer really finished */
-	LOG_DBG("Channel %u transfer completed (handle 0x%x)", channel, handle);
-	dma_arc_hs_clear_done_hw(handle);
-	chan->state = ARC_DMA_IDLE;
-
-	k_spin_unlock(&chan->hw_lock, hw_key);
-
-	/* chan->hw_lock released – safe to call user callback */
-	if (callback) {
-		callback(dev, callback_arg, channel, 0);
-	}
-
-	/* Trigger linked channel if channel linking is enabled */
-	if (trigger_linked && linked_ch < dev_config->channels) {
-		dma_arc_hs_trigger_linked_channel(dev, data, chan, linked_ch);
+	if (completed) {
+		LOG_DBG("Channel %u transfer completed", channel);
+		dma_arc_hs_dispatch(dev, data, channel, &done);
 	}
 }
 
@@ -822,50 +781,65 @@ static void dma_arc_hs_completion_work_handler(struct k_work *work)
 #endif /* !DT_ALL_INST_HAS_PROP_STATUS_OKAY(interrupts) */
 
 #if DT_ALL_INST_HAS_PROP_STATUS_OKAY(interrupts)
-static void dma_arc_hs_process_handle(const struct device *dev, struct arc_dma_data *data,
-				      uint32_t handle)
+/* Caller holds data->lock. Only the last block's handle of a transfer is tracked. */
+static int dma_arc_hs_find_active_locked(const struct device *dev, uint32_t handle)
 {
 	const struct arc_dma_config *config = dev->config;
+	struct arc_dma_data *data = dev->data;
 
-	/* Find which channel this handle belongs to */
-	for (int ch = 0; ch < config->channels; ch++) {
-		struct arc_dma_channel *chan = &data->channels[ch];
-
-		if (chan->state != ARC_DMA_ACTIVE || chan->handle != handle) {
-			continue;
+	for (uint32_t ch = 0; ch < config->channels; ch++) {
+		if (data->channels[ch].state == ARC_DMA_ACTIVE &&
+		    data->channels[ch].handle == handle) {
+			return ch;
 		}
-
-		chan->state = ARC_DMA_IDLE;
-
-		/* Dispatch callback */
-		if (chan->callback != NULL) {
-			chan->callback(dev, chan->callback_arg, ch, 0);
-		}
-
-		/* Handle channel linking */
-		if (chan->config.source_chaining_en != 0U || chan->config.dest_chaining_en != 0U) {
-			uint32_t linked_ch = chan->config.linked_channel;
-
-			if (linked_ch < config->channels) {
-				dma_arc_hs_trigger_linked_channel(dev, data, chan, linked_ch);
-			}
-		}
-
-		break;
 	}
+
+	return -1;
 }
 
+/* Caller holds data->lock. Returns the mask of channels whose transfer completed. */
+static uint32_t dma_arc_hs_scan_done_locked(const struct device *dev,
+					    struct arc_dma_completion *done)
+{
+	const struct arc_dma_config *config = dev->config;
+	struct arc_dma_data *data = dev->data;
+	uint32_t done_channels = 0;
+
+	for (uint32_t group = 0; group < DIV_ROUND_UP(config->descriptors, 32); group++) {
+		uint32_t bits = z_arc_v2_aux_reg_read(DMA_S_DONESTATD_AUX(group));
+
+		if (bits != 0) {
+			z_arc_v2_aux_reg_write(DMA_S_DONESTATD_CLR_AUX(group), bits);
+		}
+
+		while (bits != 0) {
+			unsigned int bit = find_lsb_set(bits) - 1;
+			int ch = dma_arc_hs_find_active_locked(dev, (group * 32) + bit);
+
+			bits &= ~BIT(bit);
+			if (ch >= 0) {
+				dma_arc_hs_complete_locked(&data->channels[ch], &done[ch]);
+				done_channels |= BIT(ch);
+			}
+		}
+	}
+
+	return done_channels;
+}
+
+/*
+ * DMA_C_INTSTAT is this core's DMA client, but the done bits are in the DMA server, shared by
+ * every core's client: another core's ISR may already have consumed some of them.
+ */
 static void dma_arc_hs_isr(const struct device *dev)
 {
-	_Static_assert(sizeof(unsigned int) <= sizeof(uint32_t),
-		       "unsigned int must be <= uint32_t to safely pass as handle");
-
 	struct arc_dma_data *data = dev->data;
-	const struct arc_dma_config *config = dev->config;
+	struct arc_dma_completion done[ARC_DMA_MAX_CHANNELS];
 	uint32_t int_status;
-	uint32_t bits_to_clear = 0;
 
 	while (true) {
+		uint32_t done_channels = 0;
+
 		int_status = z_arc_v2_aux_reg_read(DMA_C_INTSTAT_AUX);
 
 		if (int_status == 0) {
@@ -891,25 +865,16 @@ static void dma_arc_hs_isr(const struct device *dev)
 			break;
 		}
 
-		/* iterate through each DMA group */
-		for (uint32_t group = 0; group < DIV_ROUND_UP(config->descriptors, 32); group++) {
+		/* Read, clear and match done bits atomically against start() and other cores */
+		K_SPINLOCK(&data->lock) {
+			done_channels = dma_arc_hs_scan_done_locked(dev, done);
+		}
 
-			/* Read current done status for current group */
-			bits_to_clear = z_arc_v2_aux_reg_read(DMA_S_DONESTATD_AUX(group));
+		while (done_channels != 0) {
+			uint32_t ch = find_lsb_set(done_channels) - 1;
 
-			if (bits_to_clear != 0) {
-				/* clear the done status */
-				z_arc_v2_aux_reg_write(DMA_S_DONESTATD_CLR_AUX(group),
-						       bits_to_clear);
-				/* Process all set bits */
-				while (bits_to_clear != 0) {
-					unsigned int bit = find_lsb_set(bits_to_clear) - 1;
-					uint32_t handle = (group * 32) + bit;
-
-					dma_arc_hs_process_handle(dev, data, handle);
-					bits_to_clear &= ~(1U << bit);
-				}
-			}
+			done_channels &= ~BIT(ch);
+			dma_arc_hs_dispatch(dev, data, ch, &done[ch]);
 		}
 	}
 }
@@ -945,8 +910,9 @@ static int dma_arc_hs_init(const struct device *dev)
 		data->channels[i].callback = NULL;
 		data->channels[i].callback_arg = NULL;
 		data->channels[i].block_count = 0;
-		/* Spinlocks are zero-initialized by default in Zephyr */
 	}
+
+	k_mutex_init(&data->transfer_lock);
 
 	/* Clear all pending DMA done status bits*/
 	uint32_t num_groups = DIV_ROUND_UP(config->descriptors, 32);
