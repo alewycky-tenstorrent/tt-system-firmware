@@ -21,7 +21,7 @@
 
 LOG_MODULE_REGISTER(dma_noc_tt_bh, CONFIG_DMA_LOG_LEVEL);
 
-#define NOC_DMA_TLB        0
+#define NOC_DMA_TLB        10
 #define NOC_DMA_NOC_ID     0
 #define NOC_DMA_TIMEOUT_MS 50
 #define NOC_MAX_BURST_SIZE 16384
@@ -88,7 +88,8 @@ struct tt_bh_dma_noc_config {
  * Initialized in the tt_bh_dma_noc_init() functions.
  */
 struct tt_bh_dma_noc_data {
-	struct k_spinlock lock;
+	/* Serializes NOC_DMA_TLB and channel state; transfers poll for up to 50 ms */
+	struct k_mutex lock;
 };
 
 static bool noc_wait_cmd_ready(void)
@@ -256,7 +257,7 @@ static int tt_bh_dma_noc_config(const struct device *dev, uint32_t channel,
 
 	struct tt_bh_dma_channel_data *chan_data = &dma_cfg->channels[channel];
 
-	k_spinlock_key_t key = k_spin_lock(&dma_data->lock);
+	k_mutex_lock(&dma_data->lock, K_FOREVER);
 
 	/* Deep copy all blocks from the linked list */
 	struct dma_block_config *src_block = config->head_block;
@@ -280,7 +281,7 @@ static int tt_bh_dma_noc_config(const struct device *dev, uint32_t channel,
 
 	chan_data->coords = *coords;
 
-	k_spin_unlock(&dma_data->lock, key);
+	k_mutex_unlock(&dma_data->lock);
 
 	return 0;
 }
@@ -360,7 +361,7 @@ static int tt_bh_dma_noc_start_per_to_mem(const struct device *dev, uint32_t cha
 				&chan_data->state.last_expected_acks);
 }
 
-static int tt_bh_dma_noc_start(const struct device *dev, uint32_t channel)
+static int tt_bh_dma_noc_start_locked(const struct device *dev, uint32_t channel)
 {
 	const struct tt_bh_dma_noc_config *cfg = (const struct tt_bh_dma_noc_config *)dev->config;
 
@@ -482,7 +483,7 @@ static int tt_bh_dma_noc_start(const struct device *dev, uint32_t channel)
 			    cfg->channels[linked_chan].state.configured) {
 				if (chan_data->config.dest_chaining_en ||
 				    chan_data->config.source_chaining_en) {
-					tt_bh_dma_noc_start(dev, linked_chan);
+					tt_bh_dma_noc_start_locked(dev, linked_chan);
 				}
 			}
 		}
@@ -491,8 +492,24 @@ static int tt_bh_dma_noc_start(const struct device *dev, uint32_t channel)
 	return 0;
 }
 
+static int tt_bh_dma_noc_start(const struct device *dev, uint32_t channel)
+{
+	struct tt_bh_dma_noc_data *dma_data = dev->data;
+	int ret;
+
+	k_mutex_lock(&dma_data->lock, K_FOREVER);
+	ret = tt_bh_dma_noc_start_locked(dev, channel);
+	k_mutex_unlock(&dma_data->lock);
+
+	return ret;
+}
+
 static int tt_bh_dma_noc_init(const struct device *dev)
 {
+	struct tt_bh_dma_noc_data *dma_data = dev->data;
+
+	k_mutex_init(&dma_data->lock);
+
 	return 0;
 }
 
@@ -506,7 +523,11 @@ static int tt_bh_dma_noc_get_status(const struct device *dev, uint32_t channel,
 		return -EINVAL;
 	}
 
+	struct tt_bh_dma_noc_data *dma_data = dev->data;
 	struct tt_bh_dma_channel_data *chan_data = &dma_cfg->channels[channel];
+
+	/* Recursive when called from start() */
+	k_mutex_lock(&dma_data->lock, K_FOREVER);
 
 	uint32_t ack_reg_addr = (chan_data->state.last_noc_cmd & NOC_CMD_WR)
 					? NIU_MST_WR_ACK_RECEIVED
@@ -514,6 +535,8 @@ static int tt_bh_dma_noc_get_status(const struct device *dev, uint32_t channel,
 	uint32_t ack_received = NOC2AXIRead32(NOC_DMA_NOC_ID, NOC_DMA_TLB, ack_reg_addr);
 
 	status->busy = is_behind(ack_received, chan_data->state.last_expected_acks);
+
+	k_mutex_unlock(&dma_data->lock);
 
 	return 0;
 }
