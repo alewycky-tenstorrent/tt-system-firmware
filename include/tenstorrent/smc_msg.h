@@ -196,6 +196,8 @@ enum char_submsg_ids {
 enum test_submsg_ids {
 	/** @brief Append records to the device event ring */
 	TT_SUB_MSG_TEST_EVENT_RECORD = 0x1,
+	/** @brief Measure GPIO interrupt latency (CONFIG_TT_BH_ARC_IRQ_LATENCY_TEST) */
+	TT_SUB_MSG_TEST_IRQ_LATENCY = 0x2,
 };
 
 /** @} */

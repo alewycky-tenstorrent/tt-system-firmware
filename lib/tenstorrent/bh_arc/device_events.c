@@ -19,6 +19,7 @@
 
 #include "gddr.h"
 #include "harvesting.h"
+#include "irq_latency_test.h"
 #include "noc.h"
 #include "noc2axi.h"
 #include "noc_init.h"
@@ -332,6 +333,12 @@ static uint8_t test_cmd_handler(const union request *request, struct response *r
 	case TT_SUB_MSG_TEST_EVENT_RECORD:
 		return test_event_record_handler(&request->test_cmd.submsg_data.event_record,
 						 response);
+
+#ifdef CONFIG_TT_BH_ARC_IRQ_LATENCY_TEST
+	case TT_SUB_MSG_TEST_IRQ_LATENCY:
+		return irq_latency_test_handler(&request->test_cmd.submsg_data.irq_latency,
+						response);
+#endif
 
 	default:
 		return ENOTSUP;

@@ -156,6 +156,13 @@ config TT_BH_ARC_RUNTIME_TELEMETRY_SIZE
 config TT_BH_ARC_RUNTIME_TELEMETRY
 	def_bool TT_BH_ARC_RUNTIME_TELEMETRY_SIZE > 0
 
+config TT_BH_ARC_IRQ_LATENCY_TEST
+	bool "GPIO interrupt latency test submessage"
+	help
+	  Add TT_SUB_MSG_TEST_IRQ_LATENCY to the test message. It reprograms a GPIO
+	  interrupt line and its vector to measure trigger-to-handler latency.
+	  Test builds only.
+
 config TT_BH_ARC_DMFW_PING_TIMEOUT
 	int "Timeout for DMFW ping in milliseconds"
 	default 200

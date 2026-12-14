@@ -541,10 +541,29 @@ struct test_event_record_submsg {
 	uint32_t data[3];
 };
 
+/** @brief Test submessage to measure GPIO interrupt latency
+ * @details Submessage @ref TT_SUB_MSG_TEST_IRQ_LATENCY. Response data[1] is the sample
+ * count, data[2..6] min/p50/p90/p99/max in core cycles, data[7] timeouts | spurious << 16.
+ */
+struct test_irq_latency_submsg {
+	/** @brief Measurement mode */
+	uint8_t mode;
+	/** @brief Handler variant */
+	uint8_t variant;
+	/** @brief Option flags */
+	uint8_t flags;
+	/** @brief GPIO whose interrupt line is used, 0-63 */
+	uint8_t gpio;
+	/** @brief Number of samples */
+	uint32_t iterations;
+};
+
 /** @brief Union of all possible test submessage payloads */
 union test_submsg_data {
 	/** @brief Append records to the device event ring */
 	struct test_event_record_submsg event_record;
+	/** @brief Measure GPIO interrupt latency */
+	struct test_irq_latency_submsg irq_latency;
 	/* add to this union to define more sub-message payloads */
 };
 
